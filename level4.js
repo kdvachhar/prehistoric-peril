@@ -60,7 +60,7 @@ const LEVEL4 = (() => {
     { x: 4960, y: 270, w: 120, h: 20 },  // 48
 
     // ── Volcano escape shaft (~x=2700) ───────────────────────────────────────
-    { x: 2620, y: 120, w: 160, h: 20 },  // 49  reachable from tier-2 at y=250
+    { x: 2540, y: 120, w: 280, h: 20 },  // 49  reachable from tier-2 at y=250
   ];
 
   // Cave is disabled for level 4 — win condition is handled by the engine
@@ -93,11 +93,13 @@ const LEVEL4 = (() => {
       alerted: false,
       update(e, dt) {
         e.wingT += dt * 0.5;
+        const onRockSlab = player.y + player.h >= 455 && player.x + player.w > 5040 && player.x < 5400;
+        if (onRockSlab) { e.alerted = false; e.y += Math.sin(e.wingT * 0.25) * 0.4; return; }
         const dx = (player.x + player.w / 2) - (e.x + e.w / 2);
         const dy = (player.y + player.h / 2) - (e.y + e.h / 2);
         const dist = Math.sqrt(dx * dx + dy * dy);
-        if (dist < 220) e.alerted = true;
-        if (dist > 380) e.alerted = false;
+        if (dist < 130) e.alerted = true;
+        if (dist > 240) e.alerted = false;
         if (e.alerted) {
           if (dist > 25) {
             e.x += (dx / dist) * e.speed * dt;
@@ -122,14 +124,10 @@ const LEVEL4 = (() => {
       makeLeopard(4170, 13, 3.3),
       makeLeopard(4790, 15, 3.5),
       // mosquitoes
-      makeMosquito( 600, 270, 2.6),
-      makeMosquito(1200, 300, 2.8),
-      makeMosquito(1900, 260, 2.9),
-      makeMosquito(2600, 290, 3.0),
-      makeMosquito(3300, 270, 3.1),
-      makeMosquito(4000, 300, 3.2),
+      makeMosquito( 900, 270, 2.6),
+      makeMosquito(2200, 290, 2.9),
+      makeMosquito(3600, 270, 3.1),
       makeMosquito(4700, 260, 3.3),
-      makeMosquito(5100, 280, 3.4),
     ];
   }
 

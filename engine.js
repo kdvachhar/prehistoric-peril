@@ -245,7 +245,7 @@ function scheduleMusicStep() {
 }
 
 function startMusic() {
-  if (musicScheduler || bossMusicScheduler) return;
+  if (musicScheduler || bossMusicScheduler || chaseMusicScheduler) return;
   const ac = getAudioCtx();
   getMusicGain(); // create gain node eagerly so gain can be set immediately
   nextNoteTime = ac.currentTime + 0.05;
@@ -558,6 +558,82 @@ function stopBossMusic() {
   bossMusicScheduler = null;
 }
 
+// ── Volcano chase music ───────────────────────────────────────────────────────
+const CHASE_BPM  = 180;
+const CHASE_STEP = (60 / CHASE_BPM) / 4;
+
+// E minor scale shared with boss music (BOSS_SCALE reused)
+const CHASE_PAT_KICK  = [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,1,0];
+const CHASE_PAT_SNARE = [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0];
+const CHASE_PAT_HHAT  = [1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1];
+const CHASE_PAT_MELODY = [
+  5,-1,7,-1, 8,-1,9,-1, 8,-1,7,-1, 5,-1,7,-1,
+  8,-1,9,-1,10,-1,9,-1, 8,-1,5,-1, 7,-1,-1,-1,
+];
+const CHASE_PAT_BASS = [
+  0,-1,-1,-1, -1,-1,-1,-1, 2,-1,-1,-1, -1,-1,-1,-1,
+  0,-1,-1,-1, -1,-1, 4,-1, -1,-1,-1,-1, 0,-1,-1,-1,
+];
+
+let chaseMusicScheduler = null, chaseMusicBeat = 0, chaseNextNoteTime = 0;
+
+function cmNote(ac, freq, when) {
+  const o = ac.createOscillator();
+  o.type = 'sawtooth'; o.frequency.value = freq;
+  const dur = CHASE_STEP * 1.5;
+  const f = ac.createBiquadFilter();
+  f.type = 'lowpass'; f.frequency.value = 1400;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0, when);
+  g.gain.linearRampToValueAtTime(0.30, when + 0.01);
+  g.gain.setValueAtTime(0.22, when + dur * 0.65);
+  g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+
+function cmBass(ac, freq, when) {
+  const o = ac.createOscillator();
+  o.type = 'sawtooth'; o.frequency.value = freq;
+  const f = ac.createBiquadFilter();
+  f.type = 'lowpass'; f.frequency.value = 180;
+  const dur = CHASE_STEP * 3;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.80, when); g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+
+function scheduleChaseStep() {
+  const ac = getAudioCtx();
+  if (chaseNextNoteTime < ac.currentTime) chaseNextNoteTime = ac.currentTime + 0.05;
+  while (chaseNextNoteTime < ac.currentTime + 0.15) {
+    const s16 = chaseMusicBeat % 16;
+    const s32 = chaseMusicBeat % 32;
+    const t   = chaseNextNoteTime;
+    if (CHASE_PAT_KICK[s16])        bmKick(ac, t);
+    if (CHASE_PAT_SNARE[s16])       bmSnare(ac, t);
+    if (CHASE_PAT_HHAT[s16])        mHihat(ac, t);
+    if (CHASE_PAT_MELODY[s32] >= 0) cmNote(ac, BOSS_SCALE[CHASE_PAT_MELODY[s32]], t);
+    if (CHASE_PAT_BASS[s32]   >= 0) cmBass(ac, BOSS_SCALE[CHASE_PAT_BASS[s32]], t);
+    chaseNextNoteTime += CHASE_STEP;
+    chaseMusicBeat++;
+  }
+}
+
+function startChaseMusic() {
+  stopMusic();
+  if (chaseMusicScheduler) return;
+  const ac = getAudioCtx();
+  getMusicGain();
+  chaseNextNoteTime = ac.currentTime + 0.05;
+  chaseMusicBeat = 0;
+  chaseMusicScheduler = setInterval(scheduleChaseStep, 50);
+}
+
+function stopChaseMusic() {
+  clearInterval(chaseMusicScheduler);
+  chaseMusicScheduler = null;
+}
+
 // ── Particles ────────────────────────────────────────────────────────────────
 let particles = [];
 function bloodBurst(x, y, count = 30) {
@@ -573,6 +649,26 @@ function bloodBurst(x, y, count = 30) {
       color: colors[Math.floor(Math.random() * colors.length)],
       life: 40 + Math.random() * 30,
       maxLife: 70,
+    });
+  }
+}
+
+function playerExplode() {
+  player.exploded = true;
+  const cx = player.x + player.w / 2, cy = player.y + player.h / 2;
+  const colors = ['#C68642','#A05828','#D4944A','#1A0A00','#3A1A00','#8B6914','#A06030','#CC2200','#FF4400'];
+  for (let i = 0; i < 60; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = Math.random() * 14 + 4;
+    particles.push({
+      x: cx + (Math.random() - 0.5) * 20,
+      y: cy + (Math.random() - 0.5) * 20,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 4,
+      r: Math.random() * 8 + 2,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      life: 50 + Math.random() * 30,
+      maxLife: 80,
     });
   }
 }
@@ -610,6 +706,7 @@ function resetPlayer() {
     invincible: debugInvincible ? Infinity : 0,
     score: 0,
     walkCycle: 0,
+    exploded: false,
   };
 }
 let player = resetPlayer();
@@ -663,6 +760,24 @@ let bossHeart       = null;
 let volcanoRock   = null;
 let volcanoLavaX  = 99999;
 let volcanoActive = false;
+let volcanoTunnel = false;
+let tunnelLavaY   = 1260;
+let tunnelCamY    = 0;
+
+const TUNNEL_LEFT  = 270;
+const TUNNEL_RIGHT = 630;
+const TUNNEL_PLATS = [
+  { x: 270, y: 1120, w: 220, h: 15 },   // entry — left
+  { x: 410, y: 1010, w: 220, h: 15 },   // right
+  { x: 270, y:  900, w: 220, h: 15 },   // left
+  { x: 410, y:  790, w: 220, h: 15 },   // right
+  { x: 270, y:  680, w: 220, h: 15 },   // left
+  { x: 410, y:  570, w: 220, h: 15 },   // right
+  { x: 270, y:  460, w: 220, h: 15 },   // left
+  { x: 410, y:  350, w: 220, h: 15 },   // right
+  { x: 270, y:  240, w: 220, h: 15 },   // left
+  { x: 390, y:  130, w: 240, h: 15 },   // right, wide — final leap
+];
 
 function initBoss() {
   return {
@@ -674,7 +789,7 @@ function initBoss() {
 }
 
 function resetGame() {
-  playerMaxHp = 5;
+  playerMaxHp = currentLevelIdx === 3 ? 6 : 5;
   player = resetPlayer();
   camX = 0;
   particles = [];
@@ -683,19 +798,21 @@ function resetGame() {
   wonTimer = 0;
   enemies = currentLevel.createEnemies();
   boss = null; bossProjectiles = []; bossTriggered = false; bossHeart = null;
-  volcanoRock = null; volcanoLavaX = 99999; volcanoActive = false;
+  volcanoRock = null; volcanoLavaX = 99999; volcanoActive = false; volcanoTunnel = false; tunnelCamY = 0;
   if (currentLevelIdx === 3) {
     volcanoRock = { x: 5090, y: 370, w: 90, h: 90, hp: 3, maxHp: 3, hitFlash: 0, hitCooldown: 0 };
   }
   stopCutsceneMusic();
   stopVictoryMusic();
   stopBossMusic();
+  stopChaseMusic();
   if (currentLevelIdx === 2) startBossMusic(); else startMusic();
 }
 
 // ── Update ───────────────────────────────────────────────────────────────────
 function update(dt = 1) {
   if (paused) return;
+  if (volcanoTunnel) { updateTunnel(dt); return; }
   if (gameOver || won) {
     if (won) {
       wonTimer += dt;
@@ -748,7 +865,7 @@ function update(dt = 1) {
       const bat = batHitbox();
       for (const e of enemies) {
         if (!e.alive || e.hitFlash > 10) continue;
-        if (overlaps(bat, e)) {
+        if (overlaps(bat, e) || overlaps(player, e)) {
           e.hp--;
           e.hitFlash = 20;
           burst(e.x + e.w / 2, e.y + e.h / 2, ['#FF5500','#FFD700','#FF8800'], 8);
@@ -803,10 +920,11 @@ function update(dt = 1) {
   // World bounds
   if (player.x < 0) player.x = 0;
 
-  // Fell off screen
-  if (player.y > H + 80) {
-    gameOver = true;
-    stopMusic();
+  // Fell off screen / lava death
+  if (currentLevelIdx === 3 && player.y + player.h > H - 55 && player.invincible <= 0) {
+    playerExplode(); gameOver = true; stopChaseMusic(); stopMusic();
+  } else if (player.y > H + 80) {
+    gameOver = true; stopMusic();
   }
 
   // Enemy player damage
@@ -819,7 +937,7 @@ function update(dt = 1) {
         player.vy = -9;
         player.vx = player.facing * -5;
         burst(player.x + player.w / 2, player.y, ['#FF3300','#FF9900'], 8);
-        if (player.hp <= 0) { gameOver = true; stopMusic(); break; }
+        if (player.hp <= 0) { playerExplode(); gameOver = true; stopMusic(); break; }
       }
     }
   }
@@ -870,7 +988,7 @@ function update(dt = 1) {
       player.hp--; player.invincible = 90;
       player.x = 250; player.y = 350; player.vx = 0; player.vy = 0;
       burst(player.x + player.w / 2, 440, ['#3CA8D4','#7FD8F8','#FF3300'], 12);
-      if (player.hp <= 0) { gameOver = true; stopMusic(); }
+      if (player.hp <= 0) { playerExplode(); gameOver = true; stopMusic(); }
     }
     // Claw damage
     if (boss && !boss.dead && boss.state === 'claw' &&
@@ -881,7 +999,7 @@ function update(dt = 1) {
         if (overlaps(player, { x: clawTipX - 20, y: 380, w: 140, h: 100 })) {
           player.hp--; player.invincible = 80;
           burst(player.x + player.w / 2, player.y + player.h / 2, ['#FF3300','#FF9900'], 8);
-          if (player.hp <= 0) { gameOver = true; stopMusic(); }
+          if (player.hp <= 0) { playerExplode(); gameOver = true; stopMusic(); }
         }
       }
     }
@@ -892,7 +1010,7 @@ function update(dt = 1) {
           player.hp--; player.invincible = 80;
           burst(pb.x, pb.y, ['#3CA8D4','#7FD8F8'], 8);
           pb.y = 9999;
-          if (player.hp <= 0) { gameOver = true; stopMusic(); }
+          if (player.hp <= 0) { playerExplode(); gameOver = true; stopMusic(); }
         }
       }
     }
@@ -934,6 +1052,7 @@ function updateVolcano(dt) {
           volcanoActive = true;
           volcanoLavaX  = 5800;
           burst(5135, 415, ['#FF4400','#FF8800','#FFAA00'], 30);
+          stopMusic(); startChaseMusic();
         }
       }
     }
@@ -941,7 +1060,7 @@ function updateVolcano(dt) {
 
   if (!volcanoActive) return;
 
-  volcanoLavaX -= 3.5 * dt;
+  volcanoLavaX -= 4.5 * dt;
 
   // Consume enemies the lava has passed
   for (const e of enemies) {
@@ -954,19 +1073,208 @@ function updateVolcano(dt) {
   // Kill player if lava catches them
   if (player.x + player.w > volcanoLavaX && player.invincible <= 0) {
     player.hp = 0;
+    playerExplode();
     gameOver = true;
-    stopBossMusic();
-    stopMusic();
+    stopBossMusic(); stopChaseMusic(); stopMusic();
   }
 
-  // Win: player escapes through the vent at the top of the level
-  if (player.y < 0 && player.x + player.w > 2620 && player.x < 2780) {
+  // Enter the escape tunnel when the player jumps through the vent
+  if (player.y < 0 && player.x + player.w > 2540 && player.x < 2820) {
+    startTunnel();
+  }
+}
+
+// ── Escape tunnel (after jumping through the vent) ───────────────────────────
+function startTunnel() {
+  volcanoTunnel = true;
+  camX = 0;
+  player.x = 360;
+  player.y = 1120 - player.h;
+  player.vx = 0; player.vy = 0;
+  player.onGround = true;
+  player.exploded = false;
+  tunnelLavaY = 1260;
+  tunnelCamY  = player.y - H / 2;
+}
+
+function updateTunnel(dt) {
+  if (gameOver) {
+    if (keys['KeyR']) resetGame();
+    return;
+  }
+  if (won) {
+    wonTimer += dt;
+    if (wonTimer > 90 || keys['KeyR']) {
+      volcanoTunnel = false;
+      titleScreen = true;
+      stopVictoryMusic();
+      startMusic();
+    }
+    return;
+  }
+
+  if (keys['ArrowLeft'])  { player.vx = -WALK_SPD; player.facing = -1; }
+  else if (keys['ArrowRight']) { player.vx =  WALK_SPD; player.facing =  1; }
+  else player.vx *= Math.pow(0.65, dt);
+
+  if (Math.abs(player.vx) > 0.2 && player.onGround) player.walkCycle += 0.25 * dt;
+
+  if (keys['ArrowUp'] && player.onGround) {
+    player.vy = JUMP_VEL;
+    player.onGround = false;
+    burst(player.x + player.w / 2, player.y + player.h, ['#886644','#AAAAAA'], 5);
+  }
+
+  if (keys['ArrowDown'] && !player.swinging) { player.swinging = true; player.swingFrame = 0; playWhack(); }
+  if (player.swinging) {
+    player.swingFrame += dt;
+    if (player.swingFrame >= SWING_DUR) player.swinging = false;
+  }
+
+  player.vy += GRAVITY * dt;
+  player.x  += player.vx * dt;
+  player.y  += player.vy * dt;
+
+  if (player.x < TUNNEL_LEFT) { player.x = TUNNEL_LEFT; player.vx = 0; }
+  if (player.x + player.w > TUNNEL_RIGHT) { player.x = TUNNEL_RIGHT - player.w; player.vx = 0; }
+
+  player.onGround = false;
+  for (const p of TUNNEL_PLATS) {
+    if (landedOn(player, p, dt)) { player.y = p.y - player.h; player.vy = 0; player.onGround = true; }
+  }
+
+  if (player.invincible > 0) player.invincible -= dt;
+
+  tunnelLavaY -= 2.2 * dt;
+
+  // Camera follows player upward; clamp so it doesn't over-scroll above the exit
+  const targetCamY = player.y - H / 2;
+  tunnelCamY += (targetCamY - tunnelCamY) * Math.min(0.12 * dt, 1);
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 0.25 * dt; p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  if (player.y + player.h >= tunnelLavaY && player.invincible <= 0) {
+    playerExplode();
+    gameOver = true;
+    stopChaseMusic(); stopMusic();
+  }
+
+  if (player.y < -60) {
     won = true;
+    wonTimer = 0;
     saveGame();
-    stopBossMusic();
-    stopMusic();
+    stopChaseMusic(); stopMusic();
     startVictoryMusic();
   }
+}
+
+function drawTunnel() {
+  const tunnelW   = TUNNEL_RIGHT - TUNNEL_LEFT;
+  const pulse     = 0.5 + 0.5 * Math.sin(Date.now() / 320);
+  const t         = Date.now() / 500;
+  const lavaScnY  = tunnelLavaY - tunnelCamY;  // lava top in screen coords
+
+  // ── Screen-space background ────────────────────────────────────────────────
+  ctx.fillStyle = '#080304';
+  ctx.fillRect(0, 0, W, H);
+
+  // Rocky walls (fill screen, always)
+  ctx.fillStyle = '#160804';
+  ctx.fillRect(0, 0, TUNNEL_LEFT, H);
+  ctx.fillRect(TUNNEL_RIGHT, 0, W - TUNNEL_RIGHT, H);
+
+  // Wall crack texture — repeating every 80px in world space
+  ctx.fillStyle = '#220C06';
+  const crackOff = ((tunnelCamY % 80) + 80) % 80;
+  for (let row = -1; row < Math.ceil(H / 80) + 1; row++) {
+    const wy = row * 80 - crackOff;
+    ctx.fillRect(((row * 53) & 0xFF) % (TUNNEL_LEFT - 6),       wy, 3, 38);
+    ctx.fillRect(TUNNEL_RIGHT + ((row * 47) & 0xFF) % (W - TUNNEL_RIGHT - 6), wy + 20, 3, 32);
+  }
+
+  // Lava glow bleeding onto walls (screen-space)
+  if (lavaScnY < H) {
+    const glowH = Math.min(140, H - lavaScnY + 60);
+    const wg = ctx.createLinearGradient(0, lavaScnY - glowH, 0, lavaScnY);
+    wg.addColorStop(0, 'rgba(255,60,0,0)');
+    wg.addColorStop(1, `rgba(255,60,0,${0.22 + pulse * 0.10})`);
+    ctx.fillStyle = wg;
+    ctx.fillRect(0, Math.max(0, lavaScnY - glowH), TUNNEL_LEFT, Math.min(glowH, H));
+    ctx.fillRect(TUNNEL_RIGHT, Math.max(0, lavaScnY - glowH), W - TUNNEL_RIGHT, Math.min(glowH, H));
+  }
+
+  // ── World-space elements (scrolled with camera) ────────────────────────────
+  ctx.save();
+  ctx.translate(0, -tunnelCamY);
+
+  // Platforms
+  for (const p of TUNNEL_PLATS) {
+    ctx.fillStyle = '#2A1006';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.fillStyle = '#4A2010';
+    ctx.fillRect(p.x, p.y, p.w, 4);
+    ctx.fillStyle = `rgba(255,100,0,${0.10 + pulse * 0.06})`;
+    ctx.fillRect(p.x, p.y + p.h, p.w, 5);
+  }
+
+  // Lava surface and fill
+  if (tunnelLavaY < tunnelCamY + H + 10) {
+    const lavaTopW = tunnelLavaY;
+    const lavaBg = ctx.createLinearGradient(0, lavaTopW, 0, lavaTopW + 400);
+    lavaBg.addColorStop(0,   '#FF6600');
+    lavaBg.addColorStop(0.3, '#FF2200');
+    lavaBg.addColorStop(1,   '#990800');
+    ctx.fillStyle = lavaBg;
+    ctx.fillRect(TUNNEL_LEFT, lavaTopW, tunnelW, 800);
+
+    ctx.fillStyle = `rgba(255,${120 + (pulse * 60) | 0},0,0.7)`;
+    ctx.beginPath();
+    ctx.moveTo(TUNNEL_LEFT, lavaTopW);
+    for (let x = TUNNEL_LEFT; x <= TUNNEL_RIGHT; x += 8) {
+      ctx.lineTo(x, lavaTopW - 3 + Math.sin(t + x * 0.06) * 3);
+    }
+    ctx.lineTo(TUNNEL_RIGHT, lavaTopW);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Particles (world Y via translate)
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Player (world coords via translate; camX=0 so sx(x)=x)
+  drawPlayer();
+
+  ctx.restore();
+
+  // ── Screen-space overlays ──────────────────────────────────────────────────
+  // Exit glow at very top of screen
+  const exitG = ctx.createLinearGradient(0, 0, 0, 60);
+  exitG.addColorStop(0, `rgba(255,${150 + (pulse * 80) | 0},0,${0.6 + pulse * 0.3})`);
+  exitG.addColorStop(1, 'rgba(255,80,0,0)');
+  ctx.fillStyle = exitG;
+  ctx.fillRect(TUNNEL_LEFT, 0, tunnelW, 60);
+
+  // Bouncing arrow (always shown)
+  ctx.fillStyle = `rgba(255,255,80,${0.55 + pulse * 0.4})`;
+  ctx.beginPath();
+  const ax = TUNNEL_LEFT + tunnelW / 2;
+  const ay = 58 + Math.sin(Date.now() / 180) * 7;
+  ctx.moveTo(ax, ay - 22); ctx.lineTo(ax - 14, ay); ctx.lineTo(ax + 14, ay);
+  ctx.closePath(); ctx.fill();
+
+  drawHUD();
+  drawOverlay();
 }
 
 function drawVolcanoRock() {
@@ -1027,8 +1335,8 @@ function drawLavaWall() {
 }
 
 function drawVentOpening() {
-  const ventX = sx(2620);
-  const ventW  = 160;
+  const ventX = sx(2540);
+  const ventW  = 280;
   if (ventX + ventW < 0 || ventX > W) return;
   const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 350);
   const alpha = volcanoActive ? 0.55 + pulse * 0.35 : 0.2 + pulse * 0.1;
@@ -1732,6 +2040,7 @@ function drawPlatforms() {
 
 // Caveman player
 function drawPlayer() {
+  if (player.exploded) return;
   if (player.invincible > 0 && Math.floor(player.invincible / 5) % 2 === 1) return;
 
   const px = sx(player.x) + player.w / 2;
@@ -2829,36 +3138,40 @@ function loop(timestamp) {
     else drawCutscene();
   } else {
     update(dt);
-    if (currentLevelIdx === 2) drawBossRoomBG();
-    else if (currentLevelIdx === 3) drawBG4();
-    else if (currentLevelIdx === 0) drawBG(); else drawBG2();
-    if (currentLevelIdx === 3) drawVentOpening();
-    drawPlatforms();
-    drawCave();
-    if (currentLevelIdx === 2) { drawPond(); drawBoss(); }
-    if (currentLevelIdx === 3) { drawVolcanoRock(); drawLavaWall(); }
-    drawParticles();
-    for (const e of enemies) {
-      if (e.alive) {
-        if (e.type === 'leopard') drawLeopard(e);
-        else if (e.type === 'mosquito') drawMosquito(e);
-        else drawEnemy(e);
+    if (volcanoTunnel) {
+      drawTunnel();
+    } else {
+      if (currentLevelIdx === 2) drawBossRoomBG();
+      else if (currentLevelIdx === 3) drawBG4();
+      else if (currentLevelIdx === 0) drawBG(); else drawBG2();
+      if (currentLevelIdx === 3) drawVentOpening();
+      drawPlatforms();
+      drawCave();
+      if (currentLevelIdx === 2) { drawPond(); drawBoss(); }
+      if (currentLevelIdx === 3) { drawVolcanoRock(); drawLavaWall(); }
+      drawParticles();
+      for (const e of enemies) {
+        if (e.alive) {
+          if (e.type === 'leopard') drawLeopard(e);
+          else if (e.type === 'mosquito') drawMosquito(e);
+          else drawEnemy(e);
+        }
       }
+      drawPlayer();
+      if (bossHeart) {
+        const bob = Math.sin(bossHeart.bobT * 0.08) * 7;
+        ctx.font = '44px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#FF3030';
+        ctx.shadowColor = '#FF9090';
+        ctx.shadowBlur = 12;
+        ctx.fillText('♥', sx(bossHeart.x + 18), bossHeart.y + bob);
+        ctx.shadowBlur = 0;
+      }
+      drawHUD();
+      if (currentLevelIdx === 2) drawBossHP();
+      drawOverlay();
     }
-    drawPlayer();
-    if (bossHeart) {
-      const bob = Math.sin(bossHeart.bobT * 0.08) * 7;
-      ctx.font = '44px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#FF3030';
-      ctx.shadowColor = '#FF9090';
-      ctx.shadowBlur = 12;
-      ctx.fillText('♥', sx(bossHeart.x + 18), bossHeart.y + bob);
-      ctx.shadowBlur = 0;
-    }
-    drawHUD();
-    if (currentLevelIdx === 2) drawBossHP();
-    drawOverlay();
   }
 
   // Blit low-res offscreen to display canvas (nearest-neighbour = chunky pixels)
