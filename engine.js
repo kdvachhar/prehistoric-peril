@@ -13,7 +13,7 @@ ctx.imageSmoothingEnabled = false;
 ctx.scale(1 / PSCALE, 1 / PSCALE);
 
 // ── Levels ───────────────────────────────────────────────────────────────────
-const LEVELS = [LEVEL1, LEVEL2, LEVEL3, LEVEL4];
+const LEVELS = [LEVEL1, LEVEL2, LEVEL3, LEVEL4, LEVEL5];
 let currentLevelIdx = 0;
 let currentLevel    = LEVELS[0];
 
@@ -712,7 +712,23 @@ function resetPlayer() {
 let player = resetPlayer();
 
 // ── Camera ───────────────────────────────────────────────────────────────────
+// camX/camY are the world coords of the top-left of the viewport.
+// Horizontal (sidescroller) levels pin camY = 0. Levels with scroll: 'both'
+// follow the player in both axes, clamped to the level's worldW/worldH bounds.
 let camX = 0;
+let camY = 0;
+
+// Clamp the camera to level bounds. Horizontal levels keep camY pinned to 0.
+function clampCam() {
+  camX = Math.max(0, camX);
+  if (currentLevel.worldW) camX = Math.min(camX, currentLevel.worldW - W);
+  if (currentLevel.scroll === 'both') {
+    camY = Math.max(0, camY);
+    if (currentLevel.worldH) camY = Math.min(camY, currentLevel.worldH - H);
+  } else {
+    camY = 0;
+  }
+}
 
 // ── AABB helpers ─────────────────────────────────────────────────────────────
 function overlaps(a, b) {
@@ -791,7 +807,17 @@ function initBoss() {
 function resetGame() {
   playerMaxHp = currentLevelIdx === 3 ? 6 : 5;
   player = resetPlayer();
-  camX = 0;
+  // Per-level spawn override (world coords). Defaults to resetPlayer()'s spot.
+  if (currentLevel.spawn) { player.x = currentLevel.spawn.x; player.y = currentLevel.spawn.y; }
+  // Snap the camera to the player at level start (2D levels only; horizontal
+  // levels keep the historical ease-in from camX = 0).
+  if (currentLevel.scroll === 'both') {
+    camX = player.x - W * 0.35;
+    camY = player.y - H * 0.5;
+    clampCam();
+  } else {
+    camX = 0; camY = 0;
+  }
   particles = [];
   gameOver = false;
   won = false;
@@ -920,10 +946,11 @@ function update(dt = 1) {
   // World bounds
   if (player.x < 0) player.x = 0;
 
-  // Fell off screen / lava death
+  // Fell off screen / lava death. 2D levels fall past the world's bottom (worldH);
+  // horizontal levels fall past the screen (H).
   if (currentLevelIdx === 3 && player.y + player.h > H - 55 && player.invincible <= 0) {
     playerExplode(); gameOver = true; stopChaseMusic(); stopMusic();
-  } else if (player.y > H + 80) {
+  } else if (player.y > (currentLevel.worldH || H) + 80) {
     gameOver = true; stopMusic();
   }
 
@@ -963,7 +990,11 @@ function update(dt = 1) {
   // Camera follows player with lead
   const targetCamX = player.x - W * 0.35;
   camX += (targetCamX - camX) * 0.1 * dt;
-  camX = Math.max(0, camX);
+  if (currentLevel.scroll === 'both') {
+    const targetCamY = player.y - H * 0.5;
+    camY += (targetCamY - camY) * 0.1 * dt;
+  }
+  clampCam();
 
   // ── Boss level (level 3) ────────────────────────────────────────────────────
   if (currentLevelIdx === 2) {
@@ -1106,9 +1137,17 @@ function updateTunnel(dt) {
     wonTimer += dt;
     if (wonTimer > 90 || keys['KeyR']) {
       volcanoTunnel = false;
-      titleScreen = true;
-      stopVictoryMusic();
-      startMusic();
+      // Escaping the volcano advances to the next level if one exists,
+      // otherwise returns to the title screen.
+      if (currentLevelIdx < LEVELS.length - 1) {
+        currentLevelIdx++;
+        currentLevel = LEVELS[currentLevelIdx];
+        resetGame();
+      } else {
+        titleScreen = true;
+        stopVictoryMusic();
+        startMusic();
+      }
     }
     return;
   }
@@ -1608,10 +1647,16 @@ function drawBossHP() {
 
 // ── Draw helpers ─────────────────────────────────────────────────────────────
 function sx(worldX) { return worldX - camX; }
+// Vertical camera is applied via a ctx.translate(0, -camY) wrapper around the
+// gameplay layer in the main loop, so world-Y draws map to screen automatically.
+// sy() is the explicit form for any code that needs a screen-Y outside that wrapper.
+function sy(worldY) { return worldY - camY; }
 
 function drawCave() {
   const cx = sx(currentLevel.cave.x - 40);
-  const groundY = 460;
+  // Anchor the cliff to the cave box's bottom edge. Equals 460 for levels 1–3
+  // (unchanged), and lets 2D levels place the exit at any height.
+  const groundY = currentLevel.cave.y + currentLevel.cave.h;
 
   // Rocky cliff body
   ctx.fillStyle = '#5A4535';
@@ -1965,6 +2010,67 @@ function drawBG4() {
   ctx.globalAlpha = 1;
 }
 
+// Level 5 background — flat dark fill. The solid rock body and carved tunnels
+// are drawn in world space by drawTunnels() (inside the camera transform).
+function drawBG5() {
+  ctx.fillStyle = '#0A0604';
+  ctx.fillRect(0, 0, W, H);
+}
+
+// Level 5 — underground tunnel network. Draws a solid rock body over the whole
+// world, then carves out the corridor/shaft rects declared by the level, so the
+// walkable space reads as tunnels bored through stone. World space: X via sx(),
+// Y handled by the caller's ctx.translate(0, -camY).
+function drawTunnels() {
+  const L = currentLevel;
+
+  // Solid rock body across the whole world
+  ctx.fillStyle = '#241A12';
+  ctx.fillRect(sx(0), 0, L.worldW, L.worldH);
+
+  // Rock mottling / darker blotches (deterministic, bounded)
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  for (let gy = 0; gy < L.worldH; gy += 90) {
+    for (let gx = 0; gx < L.worldW; gx += 130) {
+      ctx.fillRect(sx(gx + (gy % 40)), gy + (gx % 26), 24, 11);
+    }
+  }
+
+  // Carve each tunnel / shaft as open space
+  for (const t of L.tunnels) {
+    const x = sx(t.x);
+    if (x + t.w < -10 || x > W + 10) continue;
+    // Open interior with a subtle ceiling→floor darkening
+    const g = ctx.createLinearGradient(0, t.y, 0, t.y + t.h);
+    g.addColorStop(0, '#090603');
+    g.addColorStop(1, '#15100A');
+    ctx.fillStyle = g;
+    ctx.fillRect(x, t.y, t.w, t.h);
+    // Rocky rim: lit ceiling lip + shadowed side walls
+    ctx.fillStyle = '#3A2A1A';
+    ctx.fillRect(x, t.y, t.w, 5);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(x, t.y, 6, t.h);
+    ctx.fillRect(x + t.w - 6, t.y, 6, t.h);
+  }
+
+  // Stalactites hanging from the wider corridor ceilings
+  ctx.fillStyle = '#1C130C';
+  for (const t of L.tunnels) {
+    if (t.w < 300) continue;   // corridors only, skip narrow shafts
+    for (let sxx = t.x + 50; sxx < t.x + t.w - 30; sxx += 95) {
+      const px = sx(sxx);
+      if (px < -10 || px > W + 10) continue;
+      const len = 12 + ((sxx * 13) % 16);
+      ctx.beginPath();
+      ctx.moveTo(px - 7, t.y + 5);
+      ctx.lineTo(px + 7, t.y + 5);
+      ctx.lineTo(px, t.y + 5 + len);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+}
+
 // Platforms (dirt + grass, or wood planks for level 2 elevated)
 function drawPlatforms() {
   for (const p of currentLevel.platforms) {
@@ -2016,6 +2122,21 @@ function drawPlatforms() {
       // Bottom shadow
       ctx.fillStyle = '#3A1E04';
       ctx.fillRect(px, p.y + p.h - 2, p.w, 2);
+    } else if (currentLevelIdx === 4) {
+      // Carved rock / mine floor — packed stone shelf
+      ctx.fillStyle = '#4A3B2A';
+      ctx.fillRect(px, p.y, p.w, p.h);
+      // Lighter rubble top edge
+      ctx.fillStyle = '#6B5540';
+      ctx.fillRect(px, p.y, p.w, 4);
+      // Pebble / rock speckle texture
+      ctx.fillStyle = '#3A2E20';
+      for (let rx = px + 8; rx < px + p.w - 6; rx += 20) {
+        ctx.fillRect(rx, p.y + 7, 9, 4);
+      }
+      // Dark under-shadow
+      ctx.fillStyle = '#241A10';
+      ctx.fillRect(px, p.y + p.h - 3, p.w, 3);
     } else {
       // Dirt body
       ctx.fillStyle = '#8B5E3C';
@@ -3141,10 +3262,19 @@ function loop(timestamp) {
     if (volcanoTunnel) {
       drawTunnel();
     } else {
+      // Background (screen space — its own parallax off camX/camY)
       if (currentLevelIdx === 2) drawBossRoomBG();
       else if (currentLevelIdx === 3) drawBG4();
-      else if (currentLevelIdx === 0) drawBG(); else drawBG2();
+      else if (currentLevelIdx === 4) drawBG5();
+      else if (currentLevelIdx === 0) drawBG();
+      else drawBG2();
       if (currentLevelIdx === 3) drawVentOpening();
+
+      // Gameplay layer (world space). Horizontal handled by sx(); vertical by
+      // this translate. camY = 0 on horizontal levels makes it a no-op.
+      ctx.save();
+      ctx.translate(0, -camY);
+      if (currentLevelIdx === 4) drawTunnels();
       drawPlatforms();
       drawCave();
       if (currentLevelIdx === 2) { drawPond(); drawBoss(); }
@@ -3168,6 +3298,9 @@ function loop(timestamp) {
         ctx.fillText('♥', sx(bossHeart.x + 18), bossHeart.y + bob);
         ctx.shadowBlur = 0;
       }
+      ctx.restore();
+
+      // UI / HUD (screen space)
       drawHUD();
       if (currentLevelIdx === 2) drawBossHP();
       drawOverlay();
