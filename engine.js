@@ -822,7 +822,10 @@ function resetGame() {
   gameOver = false;
   won = false;
   wonTimer = 0;
-  enemies = currentLevel.createEnemies();
+  // Guard so a level edited in the editor (referencing removed platforms) can't
+  // abort the reset and leave stale enemies from a previous run running.
+  try { enemies = currentLevel.createEnemies(); }
+  catch (err) { console.warn('createEnemies failed:', err); enemies = []; }
   boss = null; bossProjectiles = []; bossTriggered = false; bossHeart = null;
   volcanoRock = null; volcanoLavaX = 99999; volcanoActive = false; volcanoTunnel = false; tunnelCamY = 0;
   if (currentLevelIdx === 3) {
@@ -3249,6 +3252,13 @@ function loop(timestamp) {
   const elapsed = lastTime !== null ? Math.min(timestamp - lastTime, 100) : 1000 / 60;
   lastTime = timestamp;
   const dt = elapsed / (1000 / 60);
+
+  // Level editor takes over the frame (draws crisply to the display canvas)
+  if (window.editorActive) {
+    window.editorFrame && window.editorFrame(dt);
+    requestAnimationFrame(loop);
+    return;
+  }
 
   ctx.clearRect(0, 0, W, H);
   if (titleScreen) {

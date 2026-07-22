@@ -41,6 +41,10 @@
       <div id="dbg-cutscenes" style="display: flex; gap: 8px; margin-bottom: 20px;"></div>
 
       <p style="margin: 0 0 8px; font-size: 11px; text-transform: uppercase;
+                letter-spacing: 0.1em; color: #6c7086;">Tools</p>
+      <div id="dbg-tools" style="display: flex; gap: 8px; margin-bottom: 20px;"></div>
+
+      <p style="margin: 0 0 8px; font-size: 11px; text-transform: uppercase;
                 letter-spacing: 0.1em; color: #6c7086;">Cheats</p>
       <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px;">
         <input type="checkbox" id="dbg-invincible" style="width: 16px; height: 16px; cursor: pointer;">
@@ -79,6 +83,14 @@
   // ── Cutscene button (static) ─────────────────────────────────────────────────
   document.getElementById('dbg-cutscenes').appendChild(
     makeBtn('Opening Cutscene', 'Play the opening cutscene', jumpToCutscene)
+  );
+
+  // ── Tools: level editor ──────────────────────────────────────────────────────
+  document.getElementById('dbg-tools').appendChild(
+    makeBtn('Level Editor', 'Edit the current level\'s geometry', function () {
+      close();
+      if (window.openLevelEditor) window.openLevelEditor();
+    })
   );
 
   // ── Open / close ─────────────────────────────────────────────────────────────
@@ -141,6 +153,7 @@
   // ── Key buffer — type "debug" anywhere to toggle ──────────────────────────
   let buf = '';
   document.addEventListener('keydown', function (e) {
+    if (window.editorActive) return;   // the level editor owns the keyboard while open
     if (e.key.length === 1) {
       buf = (buf + e.key.toLowerCase()).slice(-5);
       if (buf === 'debug') {
