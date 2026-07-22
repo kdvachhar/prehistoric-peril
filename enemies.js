@@ -64,9 +64,11 @@ function patrolAlertChaseStates({
       e.dir = (player.x + player.w / 2) > (e.x + e.w / 2) ? 1 : -1;
       e.x += chaseSpeed * e.dir * dt;
 
-      // Clamp to platform so enemy doesn't run off into the void
+      // Clamp to platform so enemy doesn't run off into the void.
+      // The platform may no longer exist (e.g. removed in the level editor),
+      // so guard the lookup — otherwise reading plat.x throws and freezes the game.
       const plat = currentLevel.platforms[e.platRef];
-      e.x = Math.max(plat.x, Math.min(plat.x + plat.w - e.w, e.x));
+      if (plat) e.x = Math.max(plat.x, Math.min(plat.x + plat.w - e.w, e.x));
 
       const dx = Math.abs((player.x + player.w / 2) - (e.x + e.w / 2));
       if (dx > loseRange || e.stateTimer > chaseTimeout) {
@@ -80,7 +82,9 @@ function patrolAlertChaseStates({
 
 // A raptor that patrols, then alerts and chases when the player gets close.
 function makeChaseRaptor(x, platRef, platforms, speed = 2, range = 110) {
-  const plat        = platforms[platRef];
+  // Fall back if the referenced platform was removed (e.g. in the level editor)
+  // so enemy creation never throws and aborts the level reset.
+  const plat        = platforms[platRef] || platforms[0] || { x: x - range, y: 400, w: range * 2 };
   const patrolLeft  = Math.max(plat.x, x - range);
   const patrolRight = Math.min(plat.x + plat.w, x + range);
 
