@@ -7,11 +7,11 @@ const LEVEL6 = (() => {
   const platforms = [
     { x:   0, y: 460, w: 900, h: 60 },   // 0  arena floor
     // Dodge platforms — climb these to escape the ground-level charge lane.
-    { x:  40, y: 300, w: 150, h: 16 },   // 1  left low
-    { x:  90, y: 200, w: 120, h: 16 },   // 2  left high
-    { x: 710, y: 300, w: 150, h: 16 },   // 3  right low
-    { x: 690, y: 200, w: 120, h: 16 },   // 4  right high
-    { x: 375, y: 250, w: 150, h: 16 },   // 5  center perch
+    { x:  40, y: 330, w: 150, h: 16 },   // 1  left low
+    { x:  90, y: 240, w: 120, h: 16 },   // 2  left high
+    { x: 710, y: 330, w: 150, h: 16 },   // 3  right low
+    { x: 690, y: 240, w: 120, h: 16 },   // 4  right high
+    { x: 310, y: 285, w: 280, h: 16 },   // 5  center perch (wide)
   ];
 
   // Exit cave (right wall) — only usable once the T-Rex is defeated.

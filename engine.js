@@ -805,7 +805,7 @@ const TREX_HALF   = 108;  // half body width (for charge / wall collision)
 
 function initTRex() {
   return {
-    hp: 30, maxHp: 30,
+    hp: 100, maxHp: 100,
     x: 450,                 // body centre x
     facing: -1,             // -1 faces left, 1 faces right
     state: 'idle', stateTimer: 0, attackIdx: 0,
@@ -815,11 +815,14 @@ function initTRex() {
   };
 }
 
-// The tail is exposed behind the T-Rex (opposite the way it faces) while stunned.
+// While stunned the T-Rex can be hit on its tail (exposed behind it) or its legs.
 function trexTailRect() {
   return trex.facing === -1
-    ? { x: trex.x + 46, y: TREX_FLOOR - 150, w: 96, h: 92 }
-    : { x: trex.x - 142, y: TREX_FLOOR - 150, w: 96, h: 92 };
+    ? { x: trex.x + 46, y: TREX_FLOOR - 132, w: 96, h: 112 }
+    : { x: trex.x - 142, y: TREX_FLOOR - 132, w: 96, h: 112 };
+}
+function trexLegsRect() {
+  return { x: trex.x - 66, y: TREX_FLOOR - 130, w: 132, h: 130 };
 }
 
 const TREX_ATTACKS = ['firespit', 'charge', 'boulders', 'charge'];
@@ -827,7 +830,21 @@ const TREX_ATTACKS = ['firespit', 'charge', 'boulders', 'charge'];
 function updateTRex(dt) {
   if (screenShake > 0) screenShake = Math.max(0, screenShake - dt);
   if (!trex) return;
-  if (trex.dead) { trex.sinkY = Math.min(trex.sinkY + 0.05 * dt, 44); return; }
+  if (trex.dead) {
+    // The severed head keeps bleeding — spawn drips that pool on the ground.
+    trex.bleedT = (trex.bleedT || 0) + dt;
+    if (trex.bleedT % 5 < 1) {
+      const cols = ['#CC0000','#880000','#AA1010','#6E0000'];
+      particles.push({
+        x: (trex.headX || trex.x) + 26 + (Math.random() - 0.5) * 14,
+        y: TREX_FLOOR - 34,
+        vx: (Math.random() - 0.5) * 1.2, vy: Math.random() * 1.6 + 0.3,
+        r: Math.random() * 4 + 2, color: cols[Math.floor(Math.random() * cols.length)],
+        life: 60 + Math.random() * 40, maxLife: 100,
+      });
+    }
+    return;
+  }
 
   trex.stateTimer  += dt;
   trex.hitFlash     = Math.max(0, trex.hitFlash - dt);
@@ -927,10 +944,12 @@ function initBoss() {
 }
 
 function resetGame() {
-  playerMaxHp = (currentLevelIdx === 3 || currentLevelIdx === 4) ? 6 : 5;   // levels 4 & 5 start with 6 hearts
+  playerMaxHp = (currentLevelIdx >= 3) ? 6 : 5;   // levels 4, 5 & the boss start with 6 hearts
   player = resetPlayer();
   // Per-level spawn override (world coords). Defaults to resetPlayer()'s spot.
   if (currentLevel.spawn) { player.x = currentLevel.spawn.x; player.y = currentLevel.spawn.y; }
+  // The T-Rex boss fight (level 6) starts you already armed with the silver bat.
+  if (currentLevelIdx === 5) player.hasSilverBat = true;
   // Snap the camera to the player at level start (2D levels only; horizontal
   // levels keep the historical ease-in from camX = 0).
   computeExtent();
@@ -1233,9 +1252,16 @@ function updateTRexLevel(dt) {
     let hit = null;
     for (const f of trexFire) if (overlaps(player, { x: f.x - 9, y: f.y - 9, w: 18, h: 18 })) { hit = { x: f.x, y: f.y, c: ['#FF6A00','#FFD24A'] }; f.life = 0; break; }
     if (!hit) for (const b of trexBoulders) if (overlaps(player, { x: b.x - b.r, y: b.y - b.r, w: b.r * 2, h: b.r * 2 })) { hit = { x: b.x, y: b.y, c: ['#8A6A46','#6B4E30'] }; break; }
-    if (!hit && trex.state === 'charge' && trex.stateTimer >= 42) {
-      const lane = { x: trex.x - TREX_HALF, y: TREX_FLOOR - 140, w: TREX_HALF * 2, h: 140 };
+    const charging = trex.state === 'charge' && trex.stateTimer >= 42;
+    if (!hit && charging) {
+      const lane = { x: trex.x - TREX_HALF, y: TREX_FLOOR - 110, w: TREX_HALF * 2, h: 110 };
       if (overlaps(player, lane)) hit = { x: player.x + player.w / 2, y: player.y, c: ['#FF3300','#FF9900'] };
+    }
+    // Body contact hurts — except while stunned (get behind it for the tail) and
+    // during the charge dash (that uses the low lane so platforms still dodge it).
+    if (!hit && !charging && trex.state !== 'stunned') {
+      const body = { x: trex.x - 90, y: TREX_FLOOR - 200, w: 180, h: 200 };
+      if (overlaps(player, body)) hit = { x: player.x + player.w / 2, y: player.y + player.h / 2, c: ['#FF3300','#FF9900'] };
     }
     if (hit) {
       player.hp--; player.invincible = 80;
@@ -1245,20 +1271,25 @@ function updateTRexLevel(dt) {
     }
   }
 
-  // Damage the T-Rex: whack its exposed tail while it's stunned against the wall.
+  // Damage the T-Rex: whack its tail or legs while it's stunned against the wall.
   if (!trex.dead && trex.state === 'stunned' && trex.hitCooldown <= 0 &&
       player.swinging && player.swingFrame >= SWING_HIT_START && player.swingFrame <= SWING_HIT_END) {
-    if (overlaps(batHitbox(), trexTailRect())) {
-      trex.hp -= player.hasSilverBat ? 5 : 3;
+    const bat = batHitbox();
+    const tail = trexTailRect(), legs = trexLegsRect();
+    const spot = overlaps(bat, tail) ? tail : overlaps(bat, legs) ? legs : null;
+    if (spot) {
+      trex.hp -= player.hasSilverBat ? 2 : 1;   // silver bat: 2 hp per hit
       trex.hitFlash = 16; trex.hitCooldown = 24;
-      const tr = trexTailRect();
-      burst(tr.x + tr.w / 2, tr.y + tr.h / 2, ['#FFD700','#FF8800','#FF4444'], 14);
+      burst(spot.x + spot.w / 2, spot.y + spot.h / 2, ['#FFD700','#FF8800','#FF4444'], 14);
       playWhack();
       if (trex.hp <= 0) {
         trex.dead = true; trex.state = 'dead';
-        screenShake = 16;
-        bloodBurst(trex.x, TREX_FLOOR - 120, 40);
-        bloodBurst(trex.x + 40, TREX_FLOOR - 90, 30);
+        screenShake = 22;
+        // Body bursts apart in a shower of blood...
+        for (let i = 0; i < 5; i++) bloodBurst(trex.x + (Math.random() - 0.5) * 150, TREX_FLOOR - 50 - Math.random() * 130, 44);
+        // ...leaving the severed head on the ground, bleeding out.
+        trex.headX = trex.x + trex.facing * -18;
+        trex.bleedT = 0;
         stopBossMusic(); startMusic();
       }
     }
@@ -1879,8 +1910,50 @@ function drawTRexArenaFX() {
   }
 }
 
+// The severed head left behind after the T-Rex explodes, bleeding on the ground.
+function drawTRexHead() {
+  const hx = sx(trex.headX != null ? trex.headX : trex.x);
+  // Blood pool spreading on the floor
+  ctx.fillStyle = 'rgba(110,0,0,0.55)';
+  ctx.beginPath(); ctx.ellipse(hx, TREX_FLOOR - 2, 78, 12, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(150,0,0,0.7)';
+  ctx.beginPath(); ctx.ellipse(hx + 14, TREX_FLOOR - 1, 44, 7, 0, 0, Math.PI * 2); ctx.fill();
+
+  ctx.save();
+  ctx.translate(hx, TREX_FLOOR);
+  const sc = 0.55;
+  ctx.scale(trex.facing === 1 ? -sc : sc, sc);   // head faces LEFT, resting on the ground
+
+  // Ragged bloody neck stump (torn-off back of the head)
+  ctx.fillStyle = '#7a0d0d';
+  ctx.beginPath();
+  ctx.moveTo(46, -78); ctx.lineTo(74, -50); ctx.lineTo(62, -18); ctx.lineTo(40, -34); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#a01414';
+  ctx.beginPath(); ctx.arc(56, -46, 12, 0, Math.PI * 2); ctx.fill();
+
+  // Skull
+  ctx.fillStyle = '#348a20';
+  ctx.beginPath(); ctx.ellipse(-6, -52, 58, 44, 0.04, 0, Math.PI * 2); ctx.fill();
+  // Snout / upper jaw + teeth
+  ctx.fillStyle = '#348a20';
+  ctx.fillRect(-118, -66, 74, 42);
+  ctx.fillStyle = '#f0f0d0';
+  for (let i = 0; i < 5; i++) ctx.fillRect(-112 + i * 17, -28, 12, 15);
+  // Lower jaw hanging open
+  ctx.fillStyle = '#255016'; ctx.fillRect(-104, -12, 116, 26);
+  ctx.fillStyle = '#f0f0d0'; for (let i = 0; i < 5; i++) ctx.fillRect(-96 + i * 17, -12, 12, 14);
+  // Dead X eye
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-30, -66); ctx.lineTo(-12, -50); ctx.moveTo(-12, -66); ctx.lineTo(-30, -50); ctx.stroke();
+  // Blood trickle from the mouth
+  ctx.fillStyle = '#8a0f0f'; ctx.fillRect(-96, 2, 6, 16);
+
+  ctx.restore();
+}
+
 function drawTRex() {
   if (!trex) return;
+  if (trex.dead) { drawTRexHead(); return; }
   const flash = trex.hitFlash > 0;
   const stunned = trex.state === 'stunned';
   const bodyCol = flash ? '#FFFFFF' : '#3a7a24';
