@@ -13,7 +13,7 @@ ctx.imageSmoothingEnabled = false;
 ctx.scale(1 / PSCALE, 1 / PSCALE);
 
 // ── Levels ───────────────────────────────────────────────────────────────────
-const LEVELS = [LEVEL1, LEVEL2, LEVEL3, LEVEL4, LEVEL5];
+const LEVELS = [LEVEL1, LEVEL2, LEVEL3, LEVEL4, LEVEL5, LEVEL6];
 let currentLevelIdx = 0;
 let currentLevel    = LEVELS[0];
 
@@ -793,6 +793,108 @@ let bossTriggered   = false;
 let bossHeart       = null;
 let silverBat       = null;   // pickup: current level's silver bat (or null)
 
+// ── T-Rex boss (level 6) ──────────────────────────────────────────────────────
+let trex          = null;
+let trexTriggered = false;
+let trexFire      = [];   // fireballs {x,y,vx,vy,life}
+let trexBoulders  = [];   // falling boulders {x,y,vy,r}
+let trexZones     = [];   // boulder warning zones {x,w,dropped}
+let screenShake   = 0;    // decaying screen-shake magnitude (T-Rex wall slam)
+const TREX_FLOOR  = 460;  // arena floor top
+const TREX_HALF   = 108;  // half body width (for charge / wall collision)
+
+function initTRex() {
+  return {
+    hp: 30, maxHp: 30,
+    x: 450,                 // body centre x
+    facing: -1,             // -1 faces left, 1 faces right
+    state: 'idle', stateTimer: 0, attackIdx: 0,
+    hitFlash: 0, hitCooldown: 0,
+    stunned: 0, rear: 0, jaw: 0,
+    dead: false, sinkY: 0,
+  };
+}
+
+// The tail is exposed behind the T-Rex (opposite the way it faces) while stunned.
+function trexTailRect() {
+  return trex.facing === -1
+    ? { x: trex.x + 46, y: TREX_FLOOR - 150, w: 96, h: 92 }
+    : { x: trex.x - 142, y: TREX_FLOOR - 150, w: 96, h: 92 };
+}
+
+const TREX_ATTACKS = ['firespit', 'charge', 'boulders', 'charge'];
+
+function updateTRex(dt) {
+  if (screenShake > 0) screenShake = Math.max(0, screenShake - dt);
+  if (!trex) return;
+  if (trex.dead) { trex.sinkY = Math.min(trex.sinkY + 0.05 * dt, 44); return; }
+
+  trex.stateTimer  += dt;
+  trex.hitFlash     = Math.max(0, trex.hitFlash - dt);
+  trex.hitCooldown  = Math.max(0, trex.hitCooldown - dt);
+  trex.jaw          = Math.max(0, trex.jaw - dt * 0.04);
+  const facePlayer = () => { trex.facing = (player.x + player.w / 2) < trex.x ? -1 : 1; };
+
+  if (trex.state === 'idle') {
+    facePlayer();
+    if (trex.stateTimer > 55) {
+      trex.state = TREX_ATTACKS[trex.attackIdx % TREX_ATTACKS.length];
+      trex.attackIdx++;
+      trex.stateTimer = 0;
+      if (trex.state === 'charge') facePlayer();
+      if (trex.state === 'boulders') {
+        trexZones = [];
+        for (let i = 0; i < 4; i++) trexZones.push({ x: 40 + Math.random() * 760, w: 96, dropped: false });
+      }
+    }
+  } else if (trex.state === 'firespit') {
+    trex.jaw = 1; facePlayer();
+    if (trex.stateTimer > 22 && trex.stateTimer < 92 && trex.stateTimer % 15 < 1) {
+      const mx = trex.x + trex.facing * 152, my = TREX_FLOOR - 188;
+      const ang = Math.atan2((player.y + player.h / 2) - my, (player.x + player.w / 2) - mx);
+      trexFire.push({ x: mx, y: my,
+        vx: Math.cos(ang) * 6 + (Math.random() - 0.5) * 1.4,
+        vy: Math.sin(ang) * 6 - 1.2, life: 130 });
+    }
+    if (trex.stateTimer > 112) { trex.state = 'idle'; trex.stateTimer = 0; }
+  } else if (trex.state === 'boulders') {
+    if (trex.stateTimer > 62) {
+      for (const z of trexZones) {
+        if (!z.dropped) { z.dropped = true; trexBoulders.push({ x: z.x + z.w / 2, y: -30, vy: 5, r: 26 }); }
+      }
+      if (trex.stateTimer > 150) { trex.state = 'idle'; trex.stateTimer = 0; trexZones = []; }
+    }
+  } else if (trex.state === 'charge') {
+    if (trex.stateTimer < 42) {
+      trex.rear = trex.stateTimer / 42;   // telegraph: rear back
+    } else {
+      trex.rear = 0;
+      trex.x += trex.facing * 15 * dt;
+      if (trex.x - TREX_HALF <= 0)        { trex.x = TREX_HALF;       trex.state = 'stunned'; trex.stateTimer = 0; trex.stunned = 150; screenShake = 12; }
+      else if (trex.x + TREX_HALF >= W)   { trex.x = W - TREX_HALF;   trex.state = 'stunned'; trex.stateTimer = 0; trex.stunned = 150; screenShake = 12; }
+    }
+  } else if (trex.state === 'stunned') {
+    trex.stunned = Math.max(0, trex.stunned - dt);
+    if (trex.stunned <= 0) { trex.state = 'idle'; trex.stateTimer = 0; }
+  }
+
+  // Fireballs
+  for (let i = trexFire.length - 1; i >= 0; i--) {
+    const f = trexFire[i];
+    f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 0.12 * dt; f.life -= dt;
+    if (f.life <= 0 || f.y > H + 20 || f.x < -30 || f.x > W + 30) trexFire.splice(i, 1);
+  }
+  // Boulders
+  for (let i = trexBoulders.length - 1; i >= 0; i--) {
+    const b = trexBoulders[i];
+    b.y += b.vy * dt; b.vy += 0.3 * dt;
+    if (b.y + b.r >= TREX_FLOOR) {
+      burst(b.x, TREX_FLOOR, ['#8A6A46','#6B4E30','#AA8858'], 14);
+      trexBoulders.splice(i, 1);
+    }
+  }
+}
+
 let volcanoRock   = null;
 let volcanoLavaX  = 99999;
 let volcanoActive = false;
@@ -848,6 +950,7 @@ function resetGame() {
   try { enemies = currentLevel.createEnemies(); }
   catch (err) { console.warn('createEnemies failed:', err); enemies = []; }
   boss = null; bossProjectiles = []; bossTriggered = false; bossHeart = null;
+  trex = null; trexTriggered = false; trexFire = []; trexBoulders = []; trexZones = []; screenShake = 0;
   silverBat = currentLevel.silverBat
     ? { x: currentLevel.silverBat.x, y: currentLevel.silverBat.y, w: currentLevel.silverBat.w, h: currentLevel.silverBat.h, bobT: 0 }
     : null;
@@ -859,7 +962,7 @@ function resetGame() {
   stopVictoryMusic();
   stopBossMusic();
   stopChaseMusic();
-  if (currentLevelIdx === 2) startBossMusic(); else startMusic();
+  if (currentLevelIdx === 2 || currentLevelIdx === 5) startBossMusic(); else startMusic();
 }
 
 // ── Update ───────────────────────────────────────────────────────────────────
@@ -1018,14 +1121,18 @@ function update(dt = 1) {
     if (p.life <= 0) particles.splice(i, 1);
   }
 
-  // Camera follows player with lead
-  const targetCamX = player.x - W * 0.35;
-  camX += (targetCamX - camX) * 0.1 * dt;
-  if (currentLevel.scroll === 'both') {
-    const targetCamY = player.y - H * 0.5;
-    camY += (targetCamY - camY) * 0.1 * dt;
+  // Camera follows player with lead — except the T-Rex arena, a fixed single screen.
+  if (currentLevelIdx === 5) {
+    camX = 0; camY = 0;
+  } else {
+    const targetCamX = player.x - W * 0.35;
+    camX += (targetCamX - camX) * 0.1 * dt;
+    if (currentLevel.scroll === 'both') {
+      const targetCamY = player.y - H * 0.5;
+      camY += (targetCamY - camY) * 0.1 * dt;
+    }
+    clampCam();
   }
-  clampCam();
 
   // ── Boss level (level 3) ────────────────────────────────────────────────────
   if (currentLevelIdx === 2) {
@@ -1101,10 +1208,61 @@ function update(dt = 1) {
     }
   }
 
-  const bossCleared = currentLevelIdx !== 2 || (boss && boss.dead);
+  if (currentLevelIdx === 5) updateTRexLevel(dt);
+
+  let bossCleared = true;
+  if (currentLevelIdx === 2)      bossCleared = boss && boss.dead;
+  else if (currentLevelIdx === 5) bossCleared = trex && trex.dead;
   if (bossCleared && overlaps(player, currentLevel.cave)) { won = true; saveGame(); stopMusic(); startVictoryMusic(); }
 
   if (currentLevelIdx === 3) updateVolcano(dt);
+}
+
+// ── T-Rex boss level (level 6) ────────────────────────────────────────────────
+function updateTRexLevel(dt) {
+  if (!trexTriggered) { trexTriggered = true; trex = initTRex(); }
+  updateTRex(dt);
+  if (!trex) return;
+
+  // Keep the player inside the arena walls.
+  if (player.x < 0) player.x = 0;
+  if (player.x + player.w > W) player.x = W - player.w;
+
+  // Player damage: fireballs, boulders, and the charge (ground-level lane).
+  if (!trex.dead && player.invincible <= 0) {
+    let hit = null;
+    for (const f of trexFire) if (overlaps(player, { x: f.x - 9, y: f.y - 9, w: 18, h: 18 })) { hit = { x: f.x, y: f.y, c: ['#FF6A00','#FFD24A'] }; f.life = 0; break; }
+    if (!hit) for (const b of trexBoulders) if (overlaps(player, { x: b.x - b.r, y: b.y - b.r, w: b.r * 2, h: b.r * 2 })) { hit = { x: b.x, y: b.y, c: ['#8A6A46','#6B4E30'] }; break; }
+    if (!hit && trex.state === 'charge' && trex.stateTimer >= 42) {
+      const lane = { x: trex.x - TREX_HALF, y: TREX_FLOOR - 140, w: TREX_HALF * 2, h: 140 };
+      if (overlaps(player, lane)) hit = { x: player.x + player.w / 2, y: player.y, c: ['#FF3300','#FF9900'] };
+    }
+    if (hit) {
+      player.hp--; player.invincible = 80;
+      player.vy = -8; player.vx = (player.x + player.w / 2 < trex.x ? -1 : 1) * 6;
+      burst(hit.x, hit.y, hit.c, 10);
+      if (player.hp <= 0) { playerExplode(); gameOver = true; stopBossMusic(); stopMusic(); }
+    }
+  }
+
+  // Damage the T-Rex: whack its exposed tail while it's stunned against the wall.
+  if (!trex.dead && trex.state === 'stunned' && trex.hitCooldown <= 0 &&
+      player.swinging && player.swingFrame >= SWING_HIT_START && player.swingFrame <= SWING_HIT_END) {
+    if (overlaps(batHitbox(), trexTailRect())) {
+      trex.hp -= player.hasSilverBat ? 5 : 3;
+      trex.hitFlash = 16; trex.hitCooldown = 24;
+      const tr = trexTailRect();
+      burst(tr.x + tr.w / 2, tr.y + tr.h / 2, ['#FFD700','#FF8800','#FF4444'], 14);
+      playWhack();
+      if (trex.hp <= 0) {
+        trex.dead = true; trex.state = 'dead';
+        screenShake = 16;
+        bloodBurst(trex.x, TREX_FLOOR - 120, 40);
+        bloodBurst(trex.x + 40, TREX_FLOOR - 90, 30);
+        stopBossMusic(); startMusic();
+      }
+    }
+  }
 }
 
 // ── Volcano sequence (level 4) ────────────────────────────────────────────────
@@ -1684,6 +1842,135 @@ function drawBossHP() {
   ctx.fillRect(bx, barY + 16, barW, barH);
   ctx.fillStyle = '#CC2020';
   ctx.fillRect(bx, barY + 16, barW * (boss.hp / boss.maxHp), barH);
+  ctx.textAlign = 'left';
+}
+
+// ── T-Rex boss draw ──────────────────────────────────────────────────────────
+function drawTRexArenaFX() {
+  // Boulder warning zones (red) drawn on the floor during the boulder attack.
+  if (trex && trex.state === 'boulders' && trex.stateTimer < 62) {
+    const pulse = 0.4 + 0.4 * Math.sin(Date.now() / 90);
+    for (const z of trexZones) {
+      ctx.fillStyle = `rgba(255,40,20,${pulse})`;
+      ctx.fillRect(sx(z.x), TREX_FLOOR - 4, z.w, 8);
+      ctx.strokeStyle = `rgba(255,90,60,${0.5 + pulse * 0.4})`; ctx.lineWidth = 2;
+      ctx.strokeRect(sx(z.x), 0, z.w, TREX_FLOOR);
+    }
+  }
+  // Falling boulders
+  for (const b of trexBoulders) {
+    const bxp = sx(b.x);
+    ctx.fillStyle = '#5A4230';
+    ctx.beginPath(); ctx.arc(bxp, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#6E5238';
+    ctx.beginPath(); ctx.arc(bxp - 6, b.y - 6, b.r * 0.55, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#3A2A1A';
+    ctx.beginPath(); ctx.arc(bxp + 7, b.y + 6, 4, 0, Math.PI * 2); ctx.fill();
+  }
+  // Fireballs
+  for (const f of trexFire) {
+    const fx = sx(f.x);
+    ctx.fillStyle = 'rgba(255,120,0,0.35)';
+    ctx.beginPath(); ctx.arc(fx, f.y, 14, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FF6A00';
+    ctx.beginPath(); ctx.arc(fx, f.y, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFD24A';
+    ctx.beginPath(); ctx.arc(fx, f.y, 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawTRex() {
+  if (!trex) return;
+  const flash = trex.hitFlash > 0;
+  const stunned = trex.state === 'stunned';
+  const bodyCol = flash ? '#FFFFFF' : '#3a7a24';
+  const bodyLt  = flash ? '#FFFFFF' : '#4e9a2e';
+  const bodyDk  = flash ? '#DDDDDD' : '#255016';
+  const teeth   = '#f0f0d0';
+
+  ctx.save();
+  ctx.translate(sx(trex.x), TREX_FLOOR + (trex.dead ? trex.sinkY : 0));
+  const sc = 0.5;
+  ctx.scale(trex.facing === 1 ? -sc : sc, sc);   // base sprite faces LEFT (feet at y=0)
+  if (stunned) ctx.rotate(Math.sin(Date.now() / 70) * 0.05);
+  else if (trex.state === 'charge' && trex.rear > 0) ctx.rotate(trex.rear * 0.18);
+  if (trex.dead) ctx.globalAlpha = 0.85;
+
+  // Tail (extends behind, to +x)
+  ctx.fillStyle = bodyDk;
+  ctx.beginPath();
+  ctx.moveTo(70, -120); ctx.quadraticCurveTo(190, -132, 232, -66);
+  ctx.quadraticCurveTo(175, -96, 100, -96); ctx.closePath(); ctx.fill();
+  // Far leg
+  ctx.fillStyle = bodyDk;
+  ctx.fillRect(22, -112, 44, 112); ctx.fillRect(10, -16, 74, 16);
+  // Body
+  ctx.fillStyle = bodyCol;
+  ctx.beginPath(); ctx.ellipse(18, -150, 96, 68, -0.08, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = bodyLt;
+  ctx.beginPath(); ctx.ellipse(34, -124, 54, 40, 0, 0, Math.PI * 2); ctx.fill();
+  // Spines
+  ctx.fillStyle = bodyDk;
+  for (let i = 0; i < 5; i++) { const spx = -32 + i * 24, spy = -212 + i * 11;
+    ctx.beginPath(); ctx.moveTo(spx - 8, spy); ctx.lineTo(spx, spy - 26); ctx.lineTo(spx + 8, spy); ctx.closePath(); ctx.fill(); }
+  // Near leg
+  ctx.fillStyle = bodyCol;
+  ctx.fillRect(-12, -122, 48, 122); ctx.fillRect(-26, -18, 84, 18);
+  // Tiny arm
+  ctx.fillStyle = bodyLt;
+  ctx.fillRect(-72, -150, 20, 36); ctx.fillRect(-70, -118, 26, 10);
+  // Neck
+  ctx.fillStyle = bodyCol;
+  ctx.beginPath(); ctx.moveTo(-48, -182); ctx.lineTo(-140, -252); ctx.lineTo(-166, -228); ctx.lineTo(-70, -150); ctx.closePath(); ctx.fill();
+  // Skull
+  ctx.fillStyle = bodyCol;
+  ctx.beginPath(); ctx.ellipse(-150, -250, 56, 42, 0.05, 0, Math.PI * 2); ctx.fill();
+  // Upper jaw / snout + teeth
+  ctx.fillStyle = bodyCol;
+  ctx.fillRect(-208, -270, 74, 44);
+  ctx.fillStyle = teeth;
+  for (let i = 0; i < 5; i++) ctx.fillRect(-202 + i * 17, -232, 12, 15);
+  // Lower jaw (opens with trex.jaw)
+  ctx.save();
+  ctx.translate(-150, -228); ctx.rotate(trex.jaw * 0.5);
+  ctx.fillStyle = bodyDk; ctx.fillRect(-54, 0, 124, 28);
+  ctx.fillStyle = teeth; for (let i = 0; i < 5; i++) ctx.fillRect(-46 + i * 17, 0, 12, 16);
+  ctx.restore();
+  // Inner mouth glow when spitting fire
+  if (trex.state === 'firespit' && trex.jaw > 0.4) {
+    ctx.fillStyle = 'rgba(255,120,0,0.8)';
+    ctx.beginPath(); ctx.arc(-196, -214, 16, 0, Math.PI * 2); ctx.fill();
+  }
+  // Eye (rolls when stunned)
+  ctx.fillStyle = stunned ? '#FFFFFF' : '#FFD700';
+  ctx.beginPath(); ctx.arc(-160, -262, 15, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#111';
+  ctx.beginPath(); ctx.arc(-158, stunned ? -266 : -262, 8, 0, Math.PI * 2); ctx.fill();
+
+  ctx.restore();
+
+  // Stun stars above the head (screen space, not scaled)
+  if (stunned) {
+    const hx = sx(trex.x) + trex.facing * -78, hy = TREX_FLOOR - 190;
+    ctx.fillStyle = '#FFE23A';
+    for (let i = 0; i < 3; i++) {
+      const a = Date.now() / 300 + i * 2.1;
+      ctx.font = '18px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('★', hx + Math.cos(a) * 26, hy + Math.sin(a) * 10);
+    }
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawTRexHP() {
+  if (!trex || trex.dead) return;
+  const barW = 300, barH = 18, bx = (W - barW) / 2, barY = 12;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath(); ctx.roundRect(bx - 10, barY - 8, barW + 20, barH + 34, 6); ctx.fill();
+  ctx.font = 'bold 18px monospace'; ctx.textAlign = 'center'; ctx.fillStyle = '#8AE05A';
+  ctx.fillText('T-REX', W / 2, barY + 10);
+  ctx.fillStyle = '#153010'; ctx.fillRect(bx, barY + 16, barW, barH);
+  ctx.fillStyle = '#3EA82E'; ctx.fillRect(bx, barY + 16, barW * Math.max(0, trex.hp / trex.maxHp), barH);
   ctx.textAlign = 'left';
 }
 
@@ -3395,7 +3682,7 @@ function loop(timestamp) {
       drawTunnel();
     } else {
       // Background (screen space — its own parallax off camX/camY)
-      if (currentLevelIdx === 2) drawBossRoomBG();
+      if (currentLevelIdx === 2 || currentLevelIdx === 5) drawBossRoomBG();
       else if (currentLevelIdx === 3) drawBG4();
       else if (currentLevelIdx === 4) drawBG5();
       else if (currentLevelIdx === 0) drawBG();
@@ -3405,13 +3692,15 @@ function loop(timestamp) {
       // Gameplay layer (world space). Horizontal handled by sx(); vertical by
       // this translate. camY = 0 on horizontal levels makes it a no-op.
       ctx.save();
-      ctx.translate(0, -camY);
+      const shk = screenShake > 0 ? (Math.random() - 0.5) * screenShake : 0;
+      ctx.translate(shk, -camY + (screenShake > 0 ? (Math.random() - 0.5) * screenShake : 0));
       if (currentLevelIdx === 4) drawTunnels();
       drawPlatforms();
       drawCave();
       drawOldMan();
       drawSilverBat();
       if (currentLevelIdx === 2) { drawPond(); drawBoss(); }
+      if (currentLevelIdx === 5) { drawTRex(); drawTRexArenaFX(); }
       if (currentLevelIdx === 3) { drawVolcanoRock(); drawLavaWall(); }
       drawParticles();
       for (const e of enemies) {
@@ -3437,6 +3726,7 @@ function loop(timestamp) {
       // UI / HUD (screen space)
       drawHUD();
       if (currentLevelIdx === 2) drawBossHP();
+      if (currentLevelIdx === 5) drawTRexHP();
       drawOverlay();
     }
   }
