@@ -11,11 +11,16 @@
   let active   = false;
   let layer    = 'platforms'; // 'platforms' | 'tunnels'
   let selected = null;        // selected rect (reference into an array or the cave)
-  let selKind  = null;        // 'array' | 'cave' | 'spawn' | null
+  let selKind  = null;        // 'array' | 'cave' | 'spawn' | 'enemy' | null
+  let selEnemy = null;        // selected enemy marker (when selKind === 'enemy')
   let snap     = 20;
   let snapOn   = true;
   let zoom     = 1;           // editor view scale (1 = game scale; <1 = zoomed out)
-  const ZMIN = 0.1, ZMAX = 3;
+  const ZMIN = 0.02, ZMAX = 3;   // zoom out to ~50x to work on very large levels
+
+  const SAVE_PREFIX = 'prehistoricPeril_editor_level_';
+  const KEY = i => SAVE_PREFIX + i;
+  const originals = [];       // pristine per-level geometry, for Revert
 
   let mode      = 'idle';     // 'idle'|'create'|'move'|'resize'|'pan'
   let dragStart = null;
@@ -33,6 +38,8 @@
   // World → screen with zoom (editor-local; the global sx/sy have no scale).
   function ex(wx) { return (wx - camX) * zoom; }
   function ey(wy) { return (wy - camY) * zoom; }
+
+  const cloneRect = r => ({ x: r.x, y: r.y, w: r.w, h: r.h });
 
   function activeArray() {
     if (layer === 'tunnels') {
@@ -89,8 +96,12 @@
       const arr = activeArray();
       const i = arr.indexOf(selected);
       if (i >= 0) arr.splice(i, 1);
+    } else if (selKind === 'enemy' && selEnemy) {
+      ensureEnemyEditable(currentLevel);
+      if (currentLevel._removedEnemies.indexOf(selEnemy.idx) < 0) currentLevel._removedEnemies.push(selEnemy.idx);
+      refreshEnemies();
     }
-    selected = null; selKind = null;
+    selected = null; selKind = null; selEnemy = null;
   }
 
   // ── Mouse interaction ────────────────────────────────────────────────────────
@@ -98,7 +109,8 @@
     if (!active) return;
     e.stopPropagation();
     const m = m2w(e);
-    if (spaceHeld || e.button === 1) {
+    // Pan with space+drag, middle-button, or right-button drag.
+    if (spaceHeld || e.button === 1 || e.button === 2) {
       mode = 'pan'; dragStart = { mx: m.sx, my: m.sy, cx: camX, cy: camY };
       e.preventDefault(); return;
     }
@@ -114,6 +126,21 @@
     if (ptInRect(m.wx, m.wy, currentLevel.cave)) {
       selected = currentLevel.cave; selKind = 'cave'; mode = 'move';
       orig = Object.assign({}, currentLevel.cave); dragStart = m; return;
+    }
+    // Enemy dots: click one to select it (Del to delete); click a deleted ghost to restore.
+    for (const em of enemyMarkers) {
+      const hx = ex(em.x + em.w / 2), hy = ey(em.y + em.h / 2);
+      if (Math.abs(m.sx - hx) <= 9 && Math.abs(m.sy - hy) <= 9) {
+        if (em.removed) {
+          ensureEnemyEditable(currentLevel);
+          const k = currentLevel._removedEnemies.indexOf(em.idx);
+          if (k >= 0) currentLevel._removedEnemies.splice(k, 1);
+          refreshEnemies(); selected = null; selKind = null; selEnemy = null;
+        } else {
+          selected = null; selKind = 'enemy'; selEnemy = em;
+        }
+        return;
+      }
     }
     const hit = pickAt(m.wx, m.wy);
     if (hit) { selected = hit; selKind = 'array'; mode = 'move'; orig = Object.assign({}, hit); dragStart = m; return; }
@@ -232,6 +259,60 @@
     updatePanel();
   }
 
+  // Bounding box of the actual content only (excludes the world-bounds rect).
+  function geometryBounds() {
+    let c = -Infinity, d = -Infinity;
+    const take = r => { c = Math.max(c, r.x + r.w); d = Math.max(d, r.y + r.h); };
+    currentLevel.platforms.forEach(take);
+    if (currentLevel.tunnels) currentLevel.tunnels.forEach(take);
+    if (currentLevel.cave) take(currentLevel.cave);
+    if (currentLevel.spawn) take({ x: currentLevel.spawn.x, y: currentLevel.spawn.y, w: 38, h: 58 });
+    if (!isFinite(c)) { c = W; d = H; }
+    return { right: c, bottom: d };
+  }
+
+  // "Infinite size": a 2D level's world bounds always grow to contain whatever
+  // you build (+ margin), so there is no fixed size cap. Runs each editor frame.
+  const WORLD_MARGIN = 400;
+  function autoSizeWorld() {
+    if (currentLevel.scroll !== 'both') return;   // horizontal levels are already unbounded in width
+    const g = geometryBounds();
+    currentLevel.worldW = Math.max(W, Math.ceil(g.right  + WORLD_MARGIN));
+    currentLevel.worldH = Math.max(H, Math.ceil(g.bottom + WORLD_MARGIN));
+  }
+
+  // Auto-enable 2D scrolling once content needs more than one screen vertically,
+  // so building up/down "just works" without manually flipping the 2D toggle.
+  function ensureScrollMode() {
+    if (currentLevel.scroll === 'both') return;
+    let top = Infinity, bottom = -Infinity;
+    const take = r => { if (!r) return; top = Math.min(top, r.y); bottom = Math.max(bottom, r.y + r.h); };
+    currentLevel.platforms.forEach(take);
+    if (currentLevel.cave) take(currentLevel.cave);
+    if (currentLevel.spawn) take({ y: currentLevel.spawn.y, h: 58 });
+    if (bottom > H || top < 0) {
+      currentLevel.scroll = 'both';
+      if (!currentLevel.spawn) currentLevel.spawn = { x: 80, y: 380 };
+      updatePanel();
+    }
+  }
+
+  // Toggle full 2D scrolling. In 2D the camera follows the player in both axes
+  // and the world auto-grows (infinite range up/down + left/right). Off = classic
+  // horizontal sidescroller (infinite width only, camera pinned vertically).
+  function toggle2D() {
+    if (currentLevel.scroll === 'both') {
+      currentLevel.scroll = undefined;
+      currentLevel.worldW = undefined;
+      currentLevel.worldH = undefined;
+    } else {
+      currentLevel.scroll = 'both';
+      if (!currentLevel.spawn) currentLevel.spawn = { x: 80, y: 380 };
+      autoSizeWorld();
+    }
+    updatePanel();
+  }
+
   // ── Rendering (crisp, straight to the display canvas) ─────────────────────────
   function drawRect(r, fill, stroke) {
     const x = ex(r.x), y = ey(r.y), w = r.w * zoom, h = r.h * zoom;
@@ -273,6 +354,8 @@
 
   function editorFrame() {
     // Keyboard panning is handled per-keydown; nothing time-based needed here.
+    ensureScrollMode();   // auto-switch to 2D when building tall
+    autoSizeWorld();      // world grows to fit content — no fixed size cap
     dispCtx.setTransform(1, 0, 0, 1, 0, 0);
     dispCtx.fillStyle = '#0f1117';
     dispCtx.fillRect(0, 0, W, H);
@@ -295,9 +378,22 @@
     // Cave + spawn + enemies
     drawRect(currentLevel.cave, 'rgba(255,215,95,0.18)', '#ffd75f'); label('CAVE', currentLevel.cave.x, currentLevel.cave.y, '#ffd75f');
     const sr = spawnRect(); drawRect(sr, 'rgba(120,200,255,0.25)', '#78c8ff'); label('SPAWN', sr.x, sr.y, '#78c8ff');
-    dispCtx.fillStyle = 'rgba(243,139,168,0.85)';
     for (const em of enemyMarkers) {
-      dispCtx.beginPath(); dispCtx.arc(ex(em.x + em.w / 2), ey(em.y + em.h / 2), 6, 0, Math.PI * 2); dispCtx.fill();
+      const cx = ex(em.x + em.w / 2), cy = ey(em.y + em.h / 2);
+      if (em.removed) {
+        // deleted → gray hollow dot with an X (click to restore)
+        dispCtx.strokeStyle = 'rgba(150,150,160,0.75)'; dispCtx.lineWidth = 1.5;
+        dispCtx.beginPath(); dispCtx.arc(cx, cy, 6, 0, Math.PI * 2); dispCtx.stroke();
+        dispCtx.beginPath(); dispCtx.moveTo(cx - 4, cy - 4); dispCtx.lineTo(cx + 4, cy + 4);
+        dispCtx.moveTo(cx + 4, cy - 4); dispCtx.lineTo(cx - 4, cy + 4); dispCtx.stroke();
+      } else {
+        dispCtx.fillStyle = 'rgba(243,139,168,0.9)';
+        dispCtx.beginPath(); dispCtx.arc(cx, cy, 6, 0, Math.PI * 2); dispCtx.fill();
+      }
+      if (selKind === 'enemy' && selEnemy && selEnemy.idx === em.idx) {
+        dispCtx.strokeStyle = '#ffd75f'; dispCtx.lineWidth = 2;
+        dispCtx.beginPath(); dispCtx.arc(cx, cy, 10, 0, Math.PI * 2); dispCtx.stroke();
+      }
     }
 
     // In-progress create
@@ -309,14 +405,18 @@
 
     // HUD
     const dims = selected ? `x=${selected.x} y=${selected.y} w=${selected.w} h=${selected.h}`
-               : selKind === 'spawn' ? `SPAWN x=${spawnPt().x} y=${spawnPt().y}` : '(none)';
+               : selKind === 'spawn' ? `SPAWN x=${spawnPt().x} y=${spawnPt().y}`
+               : selKind === 'enemy' ? `ENEMY #${selEnemy.idx} — press Del to delete` : '(none)';
+    const world = currentLevel.scroll === 'both'
+      ? `world: ${currentLevel.worldW || 0}×${currentLevel.worldH || 0} (auto)`
+      : 'world: ∞ wide (horizontal)';
     const info = [
       `LEVEL ${currentLevelIdx + 1}   layer: ${layer}   ${currentLevel.scroll === 'both' ? '[2D]' : '[horizontal]'}   zoom: ${zoom.toFixed(2)}×`,
-      `snap: ${snapOn ? snap + 'px' : 'off'}   mouse: ${Math.round(mouseWX)}, ${Math.round(mouseWY)}`,
+      `snap: ${snapOn ? snap + 'px' : 'off'}   mouse: ${Math.round(mouseWX)}, ${Math.round(mouseWY)}   ${world}`,
       `selected: ${dims}`,
     ];
     dispCtx.font = '12px monospace';
-    dispCtx.fillStyle = 'rgba(0,0,0,0.6)'; dispCtx.fillRect(6, 6, 400, 58);
+    dispCtx.fillStyle = 'rgba(0,0,0,0.6)'; dispCtx.fillRect(6, 6, 470, 58);
     dispCtx.fillStyle = '#cdd6f4';
     info.forEach((l, i) => dispCtx.fillText(l, 12, 24 + i * 16));
   }
@@ -344,8 +444,14 @@
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
       <button id="ed-snap"></button>
+      <button id="ed-2d" title="Toggle full 2D scrolling (infinite range up/down)"></button>
       <button id="ed-del">Delete</button>
-      <button id="ed-enemies" title="Recompute enemy markers">Enemies</button>
+      <button id="ed-enemies" title="Delete ALL enemies (click a ✗ ghost dot to restore one)">Clear enemies</button>
+      <button id="ed-clearall" title="Wipe all platforms, tunnels &amp; enemies (keeps cave/spawn)">Clear all</button>
+    </div>
+    <div style="display:flex;gap:6px;margin-bottom:12px;">
+      <button id="ed-save"   style="flex:1;" title="Persist this level's edits (survives refresh)">Save</button>
+      <button id="ed-revert" style="flex:1;" title="Discard saved edits, restore the original level">Revert</button>
     </div>
     <div style="display:flex;gap:6px;margin-bottom:12px;">
       <button id="ed-export" style="flex:1;">Export JS</button>
@@ -358,8 +464,10 @@
     <button id="ed-copy" style="display:none;width:100%;margin-bottom:10px;">Copy to clipboard</button>
     <div style="font-size:11px;color:#7f849c;line-height:1.5;">
       <b>Drag</b> empty = new rect · <b>drag</b> rect = move · <b>handles</b> = resize<br>
-      <b>Space+drag</b> / <b>WASD</b> = pan · <b>wheel</b> = zoom · <b>−</b>/<b>+</b>/<b>F</b> zoom·fit<br>
-      <b>arrows</b> nudge · <b>G</b> snap · <b>P</b>/<b>T</b> layer · <b>Del</b> remove · move SPAWN/CAVE
+      <b>Right/Space/WASD-drag</b> = pan · <b>wheel</b> = zoom · <b>−</b>/<b>+</b>/<b>F</b> zoom·fit<br>
+      <b>arrows</b> nudge · <b>G</b> snap · <b>P</b>/<b>T</b> layer · <b>Del</b> remove · move SPAWN/CAVE<br>
+      click an <b>enemy dot</b> then <b>Del</b> to delete it (click a <b>✗</b> ghost to restore)<br>
+      <b>Save</b> persists edits across refresh (per level) · <b>Revert</b> restores original
     </div>
   `;
   document.body.appendChild(panel);
@@ -378,6 +486,18 @@
     plat.style.background = layer === 'platforms' ? '#585b70' : '#313244';
     tun.style.background  = layer === 'tunnels'   ? '#585b70' : '#313244';
     panel.querySelector('#ed-snap').textContent = 'Snap: ' + (snapOn ? snap : 'off');
+    const b2d = panel.querySelector('#ed-2d');
+    b2d.textContent = currentLevel && currentLevel.scroll === 'both' ? '2D: on' : '2D: off';
+    b2d.style.background = currentLevel && currentLevel.scroll === 'both' ? '#585b70' : '#313244';
+  }
+
+  // Briefly change a button's label to give feedback, then restore it.
+  function flashBtn(sel, text) {
+    const b = panel.querySelector(sel); if (!b) return;
+    if (b._label === undefined) b._label = b.textContent;
+    b.textContent = text;
+    clearTimeout(b._t);
+    b._t = setTimeout(() => { b.textContent = b._label; }, 1200);
   }
 
   panel.querySelector('#ed-plat').onclick   = () => { layer = 'platforms'; selected = null; selKind = null; updatePanel(); };
@@ -386,8 +506,12 @@
   panel.querySelector('#ed-zin').onclick    = () => zoomAt(W / 2, H / 2, 1.2);
   panel.querySelector('#ed-fit').onclick    = fitView;
   panel.querySelector('#ed-snap').onclick   = () => { snapOn = !snapOn; updatePanel(); };
+  panel.querySelector('#ed-2d').onclick     = toggle2D;
   panel.querySelector('#ed-del').onclick    = () => { deleteSelected(); updatePanel(); };
-  panel.querySelector('#ed-enemies').onclick = refreshEnemies;
+  panel.querySelector('#ed-enemies').onclick = clearEnemies;
+  panel.querySelector('#ed-clearall').onclick = clearAll;
+  panel.querySelector('#ed-save').onclick    = saveLevel;
+  panel.querySelector('#ed-revert').onclick  = revertLevel;
   panel.querySelector('#ed-close').onclick   = closeEditor;
   panel.querySelector('#ed-play').onclick    = closeEditor;
   panel.querySelector('#ed-export').onclick  = function () {
@@ -401,10 +525,57 @@
     else document.execCommand('copy');
   };
 
-  // ── Enemy markers + export ────────────────────────────────────────────────────
+  // ── Enemy markers + delete ────────────────────────────────────────────────────
+  // Enemies come from the level's createEnemies() (code, not geometry). To allow
+  // deleting them, we wrap createEnemies to skip a list of removed indices; the
+  // wrapper is used by both the editor markers and the game at play time.
+  function ensureEnemyEditable(L) {
+    if (!L) return;
+    if (!L._removedEnemies) L._removedEnemies = [];
+    if (!L._origCreateEnemies && typeof L.createEnemies === 'function') {
+      L._origCreateEnemies = L.createEnemies;
+      L.createEnemies = function () {
+        let all;
+        try { all = L._origCreateEnemies(); } catch (_) { return []; }
+        return all.filter((e, i) => L._removedEnemies.indexOf(i) < 0);
+      };
+    }
+  }
+
   function refreshEnemies() {
-    try { enemyMarkers = currentLevel.createEnemies().map(e => ({ x: e.x, y: e.y, w: e.w || 30, h: e.h || 30 })); }
-    catch (_) { enemyMarkers = []; }
+    ensureEnemyEditable(currentLevel);
+    try {
+      const all = currentLevel._origCreateEnemies();
+      enemyMarkers = all.map((e, i) => ({
+        x: e.x, y: e.y, w: e.w || 30, h: e.h || 30, idx: i,
+        removed: currentLevel._removedEnemies.indexOf(i) >= 0,
+      }));
+    } catch (_) { enemyMarkers = []; }
+  }
+
+  function clearEnemies() {
+    ensureEnemyEditable(currentLevel);
+    let all; try { all = currentLevel._origCreateEnemies(); } catch (_) { all = []; }
+    currentLevel._removedEnemies = all.map((e, i) => i);
+    selected = null; selKind = null; selEnemy = null;
+    refreshEnemies(); updatePanel();
+  }
+
+  function restoreEnemies() {
+    ensureEnemyEditable(currentLevel);
+    currentLevel._removedEnemies.length = 0;
+    refreshEnemies(); updatePanel();
+  }
+
+  // Wipe all platforms, tunnels, and enemies for a blank slate. Cave and spawn
+  // markers stay (reposition them). Revert restores the original if not saved.
+  function clearAll() {
+    if (!confirm('Clear ALL platforms, tunnels, and enemies on this level?')) return;
+    currentLevel.platforms.length = 0;
+    if (currentLevel.tunnels) currentLevel.tunnels.length = 0;
+    clearEnemies();
+    selected = null; selKind = null; selEnemy = null;
+    updatePanel();
   }
 
   function exportJS() {
@@ -425,6 +596,66 @@
     if (L.spawn)  s += `    spawn: { x: ${Math.round(L.spawn.x)}, y: ${Math.round(L.spawn.y)} },\n`;
     s += `  };\n})();\n`;
     return s;
+  }
+
+  // ── Save / load / revert (localStorage) ──────────────────────────────────────
+  // Serialize just the editable geometry (createEnemies stays code-defined).
+  function snapshotLevel(L) {
+    return {
+      platforms: L.platforms.map(cloneRect),
+      tunnels:   L.tunnels ? L.tunnels.map(cloneRect) : null,
+      cave:      cloneRect(L.cave),
+      spawn:     L.spawn ? { x: L.spawn.x, y: L.spawn.y } : null,
+      scroll:    L.scroll || null,
+      worldW:    L.worldW || null,
+      worldH:    L.worldH || null,
+      removedEnemies: L._removedEnemies ? L._removedEnemies.slice() : null,
+    };
+  }
+
+  // Apply geometry onto a level. Platforms/tunnels are mutated IN PLACE so the
+  // level's createEnemies closure (which references those same arrays) stays valid.
+  function applyGeometry(L, data) {
+    L.platforms.length = 0;
+    data.platforms.forEach(p => L.platforms.push(cloneRect(p)));
+    if (data.tunnels) {
+      if (!L.tunnels) L.tunnels = [];
+      L.tunnels.length = 0;
+      data.tunnels.forEach(t => L.tunnels.push(cloneRect(t)));
+    } else if (L.tunnels) {
+      L.tunnels.length = 0;
+    }
+    L.cave   = cloneRect(data.cave);
+    L.spawn  = data.spawn ? { x: data.spawn.x, y: data.spawn.y } : undefined;
+    L.scroll = data.scroll || undefined;
+    L.worldW = data.worldW || undefined;
+    L.worldH = data.worldH || undefined;
+    ensureEnemyEditable(L);
+    L._removedEnemies.length = 0;
+    if (data.removedEnemies) data.removedEnemies.forEach(i => L._removedEnemies.push(i));
+  }
+
+  function applySavedLevel(idx) {
+    let raw;
+    try { raw = localStorage.getItem(KEY(idx)); } catch (_) { return; }
+    if (!raw) return;
+    try { applyGeometry(LEVELS[idx], JSON.parse(raw)); } catch (_) { /* ignore corrupt save */ }
+  }
+
+  function saveLevel() {
+    try {
+      localStorage.setItem(KEY(currentLevelIdx), JSON.stringify(snapshotLevel(currentLevel)));
+      flashBtn('#ed-save', 'Saved ✓');
+    } catch (_) { flashBtn('#ed-save', 'Save failed'); }
+  }
+
+  function revertLevel() {
+    try { localStorage.removeItem(KEY(currentLevelIdx)); } catch (_) {}
+    if (originals[currentLevelIdx]) applyGeometry(currentLevel, originals[currentLevelIdx]);
+    selected = null; selKind = null;
+    refreshEnemies();
+    flashBtn('#ed-revert', 'Reverted');
+    updatePanel();
   }
 
   // ── Open / close ─────────────────────────────────────────────────────────────
@@ -455,10 +686,16 @@
     const m = m2w(e);   // scroll up = zoom in, down = zoom out, toward the cursor
     zoomAt(m.sx, m.sy, e.deltaY < 0 ? 1.1 : 1 / 1.1);
   }, { passive: false, capture: true });
+  canvas.addEventListener('contextmenu', function (e) { if (active) e.preventDefault(); }, true);
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('keyup', function (e) { if (e.key === ' ') spaceHeld = false; }, true);
 
   window.editorActive = false;
   window.editorFrame  = editorFrame;
   window.openLevelEditor = openLevelEditor;
+
+  // Snapshot pristine geometry (for Revert), then apply any saved edits so they
+  // persist across refreshes. Order matters: snapshot all before applying.
+  for (let i = 0; i < LEVELS.length; i++) originals[i] = snapshotLevel(LEVELS[i]);
+  for (let i = 0; i < LEVELS.length; i++) applySavedLevel(i);
 }());

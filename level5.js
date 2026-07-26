@@ -1,60 +1,109 @@
-// Level 5 — "The Deep Tunnels". A 2D platformer level (scroll: 'both') set in an
-// underground mine: a network of horizontal corridors bored through solid rock,
-// connected by vertical shafts. The player climbs from the bottom-left entrance
-// up through the tunnels — zig-zagging left and right — to an exit near the top.
-//
-// `tunnels` are the carved-open corridor/shaft rects (drawn by drawTunnels());
-// `platforms` are the one-way floors and the stepping stones inside each shaft.
+// Level 5 — "The Big Tunnel". One wide, tall vertical shaft carved through the
+// dirt: spawn on the floor at the bottom, then climb a zig-zag of stepping-stone
+// platforms all the way up to the exit cave at the top.
 const LEVEL5 = (() => {
   const platforms = [
-    // ── Bottom corridor ──────────────────────────────────────────────────────
-    { x:    0, y: 1440, w: 1300, h: 60 },   // 0  bedrock floor (spawn)
-
-    // Shaft 1 (right end) — climb from bedrock up to the mid corridor
-    { x: 1120, y: 1320, w: 130, h: 18 },    // 1
-    { x: 1120, y: 1200, w: 130, h: 18 },    // 2
-    { x: 1120, y: 1080, w: 130, h: 18 },    // 3
-
-    // ── Mid corridor (walk left) ──────────────────────────────────────────────
-    { x:  240, y: 1000, w: 1060, h: 20 },   // 4  mid floor
-
-    // Shaft 2 (left end) — climb up to the upper corridor
-    { x:  280, y:  900, w: 130, h: 18 },    // 5
-    { x:  280, y:  780, w: 130, h: 18 },    // 6
-    { x:  280, y:  660, w: 130, h: 18 },    // 7
-
-    // ── Upper corridor (walk right) ───────────────────────────────────────────
-    { x:  240, y:  600, w: 1400, h: 20 },   // 8  upper floor
-
-    // Shaft 3 (right end) — climb up to the top corridor
-    { x: 1470, y:  500, w: 130, h: 18 },    // 9
-    { x: 1470, y:  380, w: 130, h: 18 },    // 10
-
-    // ── Top corridor (walk right to the exit) ─────────────────────────────────
-    { x: 1200, y:  300, w: 800, h: 20 },    // 11 top floor
+    { x: 150, y: 6040, w: 900, h: 60 },   // 0  bottom floor (spawn)
   ];
 
-  // Carved-open corridors and shafts (the walkable void through the rock).
+  // Stepping stones from the spawn up to the cave: alternate left/right sides of
+  // the wide shaft, ~130px apart (an easy, reliable climb). 45 stones total.
+  for (let i = 0; i < 45; i++) {
+    const y = 5920 - i * 130;
+    const left = (i % 2 === 0);
+    platforms.push({ x: left ? 200 : 540, y, w: 360, h: 18 });
+  }
+  // (indices: floor = 0, climb = 1..45, top stone = 45)
+
+  // Side alcove ledge (index 46) — the old man + silver bat rest here.
+  platforms.push({ x: 920, y: 2947, w: 540, h: 18 });   // 46
+
+  // One big, wide, very tall vertical tunnel carved through the dirt,
+  // plus a side alcove where the old man waits.
   const tunnels = [
-    { x:    0, y: 1240, w: 1320, h: 200 },  // bottom corridor
-    { x: 1060, y:  820, w:  260, h: 420 },  // shaft 1 (bottom ↔ mid)
-    { x:  220, y:  820, w: 1100, h: 180 },  // mid corridor
-    { x:  220, y:  420, w:  260, h: 400 },  // shaft 2 (mid ↔ upper)
-    { x:  220, y:  420, w: 1440, h: 180 },  // upper corridor
-    { x: 1400, y:  120, w:  260, h: 300 },  // shaft 3 (upper ↔ top)
-    { x: 1180, y:  120, w:  840, h: 180 },  // top corridor
+    { x: 150, y: 120, w: 900, h: 6000 },
+    { x: 900, y: 2840, w: 580, h: 240 },   // alcove off the right of the shaft
   ];
 
-  // Exit cave at the far end of the top corridor (cave.y + cave.h == floor top).
-  const cave = { x: 1840, y: 190, w: 60, h: 110 };
+  // Exit cave at the very top, resting on the top stone (cave.y + cave.h == top).
+  const cave = { x: 240, y: 90, w: 60, h: 110 };
+
+  // Silver bat pickup + the old man standing next to it, in the alcove.
+  const silverBat = { x: 1343, y: 2907, w: 30, h: 40 };
+  const oldMan = { x: 1280, y: 2891, w: 32, h: 56, text: 'your quest is almost over.' };
+
+  // A leopard that patrols back and forth along its platform.
+  function makeLeopard(x, platRef, speed, range = 200) {
+    const plat = platforms[platRef];
+    const patrolLeft  = Math.max(plat.x, x - range);
+    const patrolRight = Math.min(plat.x + plat.w, x + range);
+    return { x, y: plat.y - 44, w: 44, h: 44, vx: speed * 2.4, dir: 1,
+             alive: true, hp: 2, maxHp: 2, platRef, hitFlash: 0,
+             type: 'leopard',
+             patrolLeft, patrolRight,
+             update(e, dt) {
+               e.x += e.vx * e.dir * dt;
+               if (e.x <= e.patrolLeft)        { e.x = e.patrolLeft;        e.dir =  1; }
+               if (e.x + e.w >= e.patrolRight) { e.x = e.patrolRight - e.w; e.dir = -1; }
+             } };
+  }
+
+  // A mosquito that drifts, then homes in on the player when close.
+  function makeMosquito(x, y, speed = 2.4) {
+    return {
+      x, y, w: 30, h: 20,
+      alive: true, hp: 2, maxHp: 2, hitFlash: 0,
+      type: 'mosquito', speed,
+      wingT: Math.random() * Math.PI * 2,
+      alerted: false,
+      update(e, dt) {
+        e.wingT += dt * 0.5;
+        const dx = (player.x + player.w / 2) - (e.x + e.w / 2);
+        const dy = (player.y + player.h / 2) - (e.y + e.h / 2);
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < 160) e.alerted = true;
+        if (dist > 300) e.alerted = false;
+        if (e.alerted && dist > 22) {
+          e.x += (dx / dist) * e.speed * dt;
+          e.y += (dy / dist) * e.speed * dt;
+        } else {
+          e.y += Math.sin(e.wingT * 0.25) * 0.4;
+        }
+      }
+    };
+  }
 
   function createEnemies() {
     return [
-      makeChaseRaptor( 400,  0, platforms, 1.7, 350),  // bottom corridor
-      makeChaseRaptor( 900,  0, platforms, 2.0, 350),  // bottom corridor
-      makeChaseRaptor( 700,  4, platforms, 1.8, 300),  // mid corridor
-      makeChaseRaptor(1000,  8, platforms, 1.9, 350),  // upper corridor
-      makeChaseRaptor(1500, 11, platforms, 1.6, 250),  // top corridor (exit guard)
+      // leopards patrolling the stepping stones (left stones ~x350, right ~x700)
+      makeLeopard(350,  5, 1.8),
+      makeLeopard(700, 10, 1.9),
+      makeLeopard(350, 15, 1.8),
+      makeLeopard(700, 20, 1.9),
+      makeLeopard(350, 25, 2.0),
+      makeLeopard(700, 30, 1.9),
+      makeLeopard(350, 35, 2.0),
+      makeLeopard(700, 40, 2.1),
+      // raptors that chase along their platform
+      makeChaseRaptor(700, 12, platforms, 1.6, 250),
+      makeChaseRaptor(700, 28, platforms, 1.7, 250),
+      makeChaseRaptor(700, 38, platforms, 1.6, 250),
+      makeChaseRaptor(350, 45, platforms, 1.6, 200),   // guards the cave up top
+      // mosquitoes drifting up the whole shaft
+      makeMosquito(560, 5500, 2.4),
+      makeMosquito(560, 5100, 2.5),
+      makeMosquito(560, 4700, 2.5),
+      makeMosquito(560, 4300, 2.6),
+      makeMosquito(560, 3900, 2.6),
+      makeMosquito(560, 3500, 2.6),
+      makeMosquito(560, 3100, 2.6),
+      makeMosquito(560, 2700, 2.7),
+      makeMosquito(560, 2300, 2.7),
+      makeMosquito(560, 1900, 2.7),
+      makeMosquito(560, 1500, 2.7),
+      makeMosquito(560, 1100, 2.6),
+      makeMosquito(560,  700, 2.5),
+      makeMosquito(560,  400, 2.5),
     ];
   }
 
@@ -63,9 +112,11 @@ const LEVEL5 = (() => {
     tunnels,
     cave,
     createEnemies,
-    scroll: 'both',            // 2D camera: follow player in X and Y
-    worldW: 2000,              // world bounds (camera clamp + fall death)
-    worldH: 1500,
-    spawn: { x: 80, y: 1382 }, // bottom-left, on the bedrock floor
+    silverBat,
+    oldMan,
+    scroll: 'both',              // 2D camera: follow player up the shaft
+    worldW: 1500,
+    worldH: 6200,
+    spawn: { x: 560, y: 5982 },  // on the bottom floor
   };
 })();
