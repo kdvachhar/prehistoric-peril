@@ -798,8 +798,13 @@ let trex          = null;
 let trexTriggered = false;
 let trexFire      = [];   // fireballs {x,y,vx,vy,life}
 let trexBoulders  = [];   // falling boulders {x,y,vy,r}
-let trexZones     = [];   // boulder warning zones {x,w,dropped}
+let trexZones     = [];   // boulder danger zones {x,w,dropped}
+let trexSafe      = null;  // the one safe gap during a boulder attack {x,w}
 let screenShake   = 0;    // decaying screen-shake magnitude (T-Rex wall slam)
+let ending        = null; // level-6 victory cutscene state
+let thanksScreen  = false;// final "thanks for playing" screen
+let thanksT       = 0;
+let victoryLoop   = 0;    // frames until the happy fanfare replays (keeps it going)
 const TREX_FLOOR  = 460;  // arena floor top
 const TREX_HALF   = 108;  // half body width (for charge / wall collision)
 
@@ -860,26 +865,34 @@ function updateTRex(dt) {
       trex.stateTimer = 0;
       if (trex.state === 'charge') facePlayer();
       if (trex.state === 'boulders') {
+        // Boulders rain across the WHOLE arena, leaving one random safe gap.
         trexZones = [];
-        for (let i = 0; i < 4; i++) trexZones.push({ x: 40 + Math.random() * 760, w: 96, dropped: false });
+        const safeW = 130, safeX = 40 + Math.random() * (W - 80 - safeW);
+        trexSafe = { x: safeX, w: safeW };
+        const step = 66, bw = 58;
+        for (let x = 16; x < W - 16; x += step) {
+          if (x + bw > safeX && x < safeX + safeW) continue;   // skip the safe gap
+          trexZones.push({ x, w: bw, dropped: false });
+        }
       }
     }
   } else if (trex.state === 'firespit') {
     trex.jaw = 1; facePlayer();
-    if (trex.stateTimer > 22 && trex.stateTimer < 92 && trex.stateTimer % 15 < 1) {
+    if (trex.stateTimer > 20 && trex.stateTimer < 122 && trex.stateTimer % 9 < 1) {
       const mx = trex.x + trex.facing * 152, my = TREX_FLOOR - 188;
-      const ang = Math.atan2((player.y + player.h / 2) - my, (player.x + player.w / 2) - mx);
-      trexFire.push({ x: mx, y: my,
-        vx: Math.cos(ang) * 6 + (Math.random() - 0.5) * 1.4,
-        vy: Math.sin(ang) * 6 - 1.2, life: 130 });
+      const base = Math.atan2((player.y + player.h / 2) - my, (player.x + player.w / 2) - mx);
+      for (let k = -1; k <= 1; k += 2) {   // two fireballs per shot, slight spread
+        const ang = base + k * 0.13 + (Math.random() - 0.5) * 0.06;
+        trexFire.push({ x: mx, y: my, vx: Math.cos(ang) * 8.5, vy: Math.sin(ang) * 8.5 - 0.8, life: 260 });
+      }
     }
-    if (trex.stateTimer > 112) { trex.state = 'idle'; trex.stateTimer = 0; }
+    if (trex.stateTimer > 138) { trex.state = 'idle'; trex.stateTimer = 0; }
   } else if (trex.state === 'boulders') {
     if (trex.stateTimer > 62) {
       for (const z of trexZones) {
         if (!z.dropped) { z.dropped = true; trexBoulders.push({ x: z.x + z.w / 2, y: -30, vy: 5, r: 26 }); }
       }
-      if (trex.stateTimer > 150) { trex.state = 'idle'; trex.stateTimer = 0; trexZones = []; }
+      if (trex.stateTimer > 150) { trex.state = 'idle'; trex.stateTimer = 0; trexZones = []; trexSafe = null; }
     }
   } else if (trex.state === 'charge') {
     if (trex.stateTimer < 42) {
@@ -895,11 +908,11 @@ function updateTRex(dt) {
     if (trex.stunned <= 0) { trex.state = 'idle'; trex.stateTimer = 0; }
   }
 
-  // Fireballs
+  // Fireballs (low gravity so they carry far)
   for (let i = trexFire.length - 1; i >= 0; i--) {
     const f = trexFire[i];
-    f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 0.12 * dt; f.life -= dt;
-    if (f.life <= 0 || f.y > H + 20 || f.x < -30 || f.x > W + 30) trexFire.splice(i, 1);
+    f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 0.05 * dt; f.life -= dt;
+    if (f.life <= 0 || f.y > H + 20 || f.x < -40 || f.x > W + 40) trexFire.splice(i, 1);
   }
   // Boulders
   for (let i = trexBoulders.length - 1; i >= 0; i--) {
@@ -969,7 +982,8 @@ function resetGame() {
   try { enemies = currentLevel.createEnemies(); }
   catch (err) { console.warn('createEnemies failed:', err); enemies = []; }
   boss = null; bossProjectiles = []; bossTriggered = false; bossHeart = null;
-  trex = null; trexTriggered = false; trexFire = []; trexBoulders = []; trexZones = []; screenShake = 0;
+  trex = null; trexTriggered = false; trexFire = []; trexBoulders = []; trexZones = []; trexSafe = null; screenShake = 0;
+  ending = null; thanksScreen = false; thanksT = 0;
   silverBat = currentLevel.silverBat
     ? { x: currentLevel.silverBat.x, y: currentLevel.silverBat.y, w: currentLevel.silverBat.w, h: currentLevel.silverBat.h, bobT: 0 }
     : null;
@@ -987,6 +1001,8 @@ function resetGame() {
 // ── Update ───────────────────────────────────────────────────────────────────
 function update(dt = 1) {
   if (paused) return;
+  if (thanksScreen) { updateThanks(dt); return; }
+  if (ending) { updateEnding(dt); return; }
   if (volcanoTunnel) { updateTunnel(dt); return; }
   if (gameOver || won) {
     if (won) {
@@ -1290,10 +1306,83 @@ function updateTRexLevel(dt) {
         // ...leaving the severed head on the ground, bleeding out.
         trex.headX = trex.x + trex.facing * -18;
         trex.bleedT = 0;
-        stopBossMusic(); startMusic();
+        stopBossMusic();
+        startEnding();   // begin the victory cutscene
       }
     }
   }
+}
+
+// ── Level 6 victory cutscene ──────────────────────────────────────────────────
+// The wife is flung onto the middle platform; the player reunites with her, a
+// heart blooms above them, they run to the cave, and it fades to a thank-you.
+const EL = (a, b, p) => a + (b - a) * Math.max(0, Math.min(1, p));   // clamped lerp
+const CENTER_X = 450, MID_TOP = 285;   // centre platform (level6 index 5)
+
+function startEnding() {
+  ending = {
+    phase: 'fling', t: 0,
+    wx: trex.x, wy: TREX_FLOOR - 150, wStartX: trex.x, wStartY: TREX_FLOOR - 150,
+    wRot: 0, wFace: trex.x > CENTER_X,
+    pStartX: player.x, heartT: 0, fade: 0,
+  };
+  player.vx = 0; player.vy = 0; player.swinging = false;
+  victoryLoop = 0;   // start (and keep looping) the happy fanfare
+}
+
+function loopVictory(dt) {
+  victoryLoop -= dt;
+  if (victoryLoop <= 0) { startVictoryMusic(); victoryLoop = 132; }
+}
+
+function updateEnding(dt) {
+  const e = ending;
+  e.t += dt;
+  loopVictory(dt);
+
+  if (e.phase === 'fling') {
+    const p = e.t / 70;
+    e.wx  = EL(e.wStartX, CENTER_X, 1 - (1 - p) * (1 - p));            // ease-out across
+    e.wy  = EL(e.wStartY, MID_TOP - 30, p) - 140 * Math.sin(Math.min(1, p) * Math.PI); // arc
+    e.wRot = p < 1 ? (1 - p) * 7 * Math.sin(e.t * 0.45) : 0;           // tumble, then settle
+    if (p >= 1) { e.wx = CENTER_X; e.wy = MID_TOP - 30; e.wRot = 0; e.wFace = true; e.phase = 'gather'; e.t = 0; }
+  }
+  else if (e.phase === 'gather') {
+    const p = e.t / 85;
+    player.facing = 1; e.wFace = true;
+    player.x = EL(e.pStartX, CENTER_X - 80, Math.min(1, p * 1.5));
+    if (p < 0.55) player.y = TREX_FLOOR - player.h;                    // run along the floor
+    else { const j = (p - 0.55) / 0.45; player.y = EL(TREX_FLOOR - player.h, MID_TOP - player.h, j) - 48 * Math.sin(Math.min(1, j) * Math.PI); }
+    if (Math.abs(player.x - e.pStartX) > 2) player.walkCycle += 0.3 * dt;
+    if (p >= 1) { player.y = MID_TOP - player.h; e.phase = 'heart'; e.t = 0; }
+  }
+  else if (e.phase === 'heart') {
+    e.heartT += dt;
+    if (e.t >= 130) { e.phase = 'toCave'; e.t = 0; }
+  }
+  else if (e.phase === 'toCave') {
+    e.heartT += dt;
+    const p = e.t / 160;
+    player.facing = 1; e.wFace = false;
+    const drop = Math.min(1, p / 0.18);
+    player.y = EL(MID_TOP - player.h, TREX_FLOOR - player.h, drop);
+    e.wy     = EL(MID_TOP - 30, TREX_FLOOR - 30, drop);
+    const rp = Math.max(0, (p - 0.18) / 0.82);
+    player.x = EL(CENTER_X - 80, currentLevel.cave.x - 4, rp);
+    e.wx     = EL(CENTER_X, currentLevel.cave.x - 54, rp);
+    if (rp > 0) player.walkCycle += 0.32 * dt;
+    if (p >= 1) { e.phase = 'fade'; e.t = 0; }
+  }
+  else if (e.phase === 'fade') {
+    e.fade = Math.min(1, e.t / 55);
+    if (e.t >= 60) { ending = null; thanksScreen = true; thanksT = 0; saveGame(); }
+  }
+}
+
+function updateThanks(dt) {
+  thanksT += dt;
+  loopVictory(dt);
+  if (keys['KeyR']) { thanksScreen = false; titleScreen = true; thanksT = 0; stopVictoryMusic(); startMusic(); }
 }
 
 // ── Volcano sequence (level 4) ────────────────────────────────────────────────
@@ -1878,7 +1967,8 @@ function drawBossHP() {
 
 // ── T-Rex boss draw ──────────────────────────────────────────────────────────
 function drawTRexArenaFX() {
-  // Boulder warning zones (red) drawn on the floor during the boulder attack.
+  // Boulder warning: red danger columns everywhere, green highlight on the one
+  // safe gap so the player knows where to run.
   if (trex && trex.state === 'boulders' && trex.stateTimer < 62) {
     const pulse = 0.4 + 0.4 * Math.sin(Date.now() / 90);
     for (const z of trexZones) {
@@ -1886,6 +1976,12 @@ function drawTRexArenaFX() {
       ctx.fillRect(sx(z.x), TREX_FLOOR - 4, z.w, 8);
       ctx.strokeStyle = `rgba(255,90,60,${0.5 + pulse * 0.4})`; ctx.lineWidth = 2;
       ctx.strokeRect(sx(z.x), 0, z.w, TREX_FLOOR);
+    }
+    if (trexSafe) {
+      ctx.fillStyle = `rgba(60,230,90,${0.22 + pulse * 0.25})`;
+      ctx.fillRect(sx(trexSafe.x), 0, trexSafe.w, TREX_FLOOR);
+      ctx.fillStyle = `rgba(120,255,150,${0.6 + pulse * 0.35})`;
+      ctx.fillRect(sx(trexSafe.x), TREX_FLOOR - 7, trexSafe.w, 9);
     }
   }
   // Falling boulders
@@ -2044,6 +2140,104 @@ function drawTRexHP() {
   ctx.fillText('T-REX', W / 2, barY + 10);
   ctx.fillStyle = '#153010'; ctx.fillRect(bx, barY + 16, barW, barH);
   ctx.fillStyle = '#3EA82E'; ctx.fillRect(bx, barY + 16, barW * Math.max(0, trex.hp / trex.maxHp), barH);
+  ctx.textAlign = 'left';
+}
+
+// ── Level 6 victory cutscene draw ─────────────────────────────────────────────
+// Standalone wife sprite (the cutscene has its own copy in a closure).
+function drawWifeSprite(x, y, scared, facingLeft, rot) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (rot) ctx.rotate(rot);
+  if (facingLeft) ctx.scale(-1, 1);
+  ctx.scale(0.6, 0.6);
+  ctx.fillStyle = '#C07840';
+  ctx.fillRect(-10, 18, 10, 28); ctx.fillRect(2, 18, 10, 28);
+  ctx.fillStyle = '#7A4020'; ctx.fillRect(-12, 43, 14, 7); ctx.fillRect(0, 43, 14, 7);
+  ctx.fillStyle = '#5C3010';
+  ctx.beginPath(); ctx.moveTo(-18, 10); ctx.lineTo(-26, 52); ctx.lineTo(26, 52); ctx.lineTo(18, 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#8B5020'; ctx.fillRect(-12, 16, 7, 6); ctx.fillRect(5, 26, 7, 6); ctx.fillRect(-6, 38, 7, 5);
+  ctx.fillStyle = '#C68642'; ctx.fillRect(-14, -12, 28, 24);
+  ctx.fillStyle = '#C68642';
+  if (scared) {
+    ctx.save(); ctx.translate(-16, -8); ctx.rotate(-1.1); ctx.fillRect(-5, -22, 9, 22); ctx.restore();
+    ctx.save(); ctx.translate(16, -8);  ctx.rotate(1.1);  ctx.fillRect(-4, -22, 9, 22); ctx.restore();
+  } else {
+    ctx.save(); ctx.translate(-16, -6); ctx.rotate(0.1); ctx.fillRect(-5, 0, 9, 20); ctx.restore();
+    ctx.save(); ctx.translate(16, -6);  ctx.rotate(-0.1); ctx.fillRect(-4, 0, 9, 20); ctx.restore();
+  }
+  ctx.fillStyle = '#C68642'; ctx.beginPath(); ctx.arc(0, -28, 17, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1A0A00'; ctx.beginPath(); ctx.arc(0, -34, 15, Math.PI, 0); ctx.fill();
+  ctx.fillRect(-15, -36, 9, 44); ctx.fillRect(8, -36, 9, 38);
+  ctx.fillStyle = '#FF5080';
+  for (let a = 0; a < 5; a++) { const ax = Math.cos(a * Math.PI * 2 / 5) * 5 - 10, ay = Math.sin(a * Math.PI * 2 / 5) * 5 - 46;
+    ctx.beginPath(); ctx.arc(ax, ay, 4, 0, Math.PI * 2); ctx.fill(); }
+  ctx.fillStyle = '#FFE000'; ctx.beginPath(); ctx.arc(-10, -46, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillRect(-9, -34, 7, 5); ctx.fillRect(3, -34, 7, 5);
+  ctx.fillStyle = '#2a1a00'; ctx.fillRect(-8, -33, 5, 4); ctx.fillRect(4, -33, 5, 4);
+  ctx.strokeStyle = '#5A2000'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, -20, 5, 0.2, Math.PI - 0.2); ctx.stroke();
+  ctx.restore();
+}
+
+function heartPath(cx, cy, s) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + 6 * s);
+  ctx.bezierCurveTo(cx - 13 * s, cy - 9 * s, cx - 22 * s, cy + 7 * s, cx, cy + 24 * s);
+  ctx.bezierCurveTo(cx + 22 * s, cy + 7 * s, cx + 13 * s, cy - 9 * s, cx, cy + 6 * s);
+  ctx.closePath();
+}
+
+// Warm spotlight behind the couple so they stand out from the dark cave.
+// Drawn before the characters (call it ahead of drawPlayer).
+function drawEndingGlow() {
+  const e = ending; if (!e) return;
+  const gx = sx((player.x + player.w / 2 + e.wx) / 2);
+  const gy = Math.min(player.y, e.wy) + 45;
+  const grd = ctx.createRadialGradient(gx, gy, 12, gx, gy, 190);
+  grd.addColorStop(0, 'rgba(255,232,180,0.45)');
+  grd.addColorStop(0.6, 'rgba(255,210,150,0.18)');
+  grd.addColorStop(1, 'rgba(255,210,150,0)');
+  ctx.fillStyle = grd;
+  ctx.beginPath(); ctx.arc(gx, gy, 190, 0, Math.PI * 2); ctx.fill();
+}
+
+// Wife + floating heart, drawn inside the gameplay (world-space) layer.
+function drawEndingExtras() {
+  const e = ending; if (!e) return;
+  drawWifeSprite(sx(e.wx), e.wy, false, e.wFace, e.wRot);
+  if (e.phase === 'heart' || e.phase === 'toCave') {
+    const rise = Math.min(1, e.heartT / 55);
+    const hx = sx((player.x + player.w / 2 + e.wx) / 2);
+    const hy = Math.min(player.y, e.wy - 20) - 34 - rise * 26 + Math.sin(e.heartT * 0.12) * 4;
+    const s  = 1.4 + Math.sin(e.heartT * 0.16) * 0.18;
+    ctx.fillStyle = 'rgba(255,120,150,0.35)'; heartPath(hx, hy - 8 * s, s * 1.35); ctx.fill();
+    ctx.fillStyle = '#FF3060'; heartPath(hx, hy - 8 * s, s); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.beginPath(); ctx.arc(hx - 6 * s, hy - 12 * s, 2.4 * s, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawThanksScreen() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#3A1E66'); g.addColorStop(1, '#7A2E7A');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // Falling confetti hearts
+  for (let i = 0; i < 22; i++) {
+    const hx = ((i * 137 + 40) % W);
+    const hy = ((thanksT * (1.2 + (i % 4) * 0.5) + i * 90) % (H + 60)) - 30;
+    const s = 0.5 + (i % 3) * 0.2;
+    ctx.fillStyle = ['#FF6090','#FFD24A','#8AE0FF','#FF80B0'][i % 4];
+    heartPath(hx, hy, s); ctx.fill();
+  }
+  const bob = Math.sin(thanksT * 0.08) * 6;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFD700'; ctx.font = 'bold 60px monospace';
+  ctx.fillText('THANKS FOR', W / 2, H / 2 - 44 + bob);
+  ctx.fillText('PLAYING!', W / 2, H / 2 + 20 + bob);
+  ctx.fillStyle = '#FF80B0'; ctx.font = '34px monospace';
+  ctx.fillText('♥  ♥  ♥', W / 2, H / 2 + 74);
+  ctx.fillStyle = '#E8D59A'; ctx.font = 'bold 20px monospace';
+  ctx.fillText('Press R for the title screen', W / 2, H - 40);
   ctx.textAlign = 'left';
 }
 
@@ -3751,7 +3945,9 @@ function loop(timestamp) {
     else drawCutscene();
   } else {
     update(dt);
-    if (volcanoTunnel) {
+    if (thanksScreen) {
+      drawThanksScreen();
+    } else if (volcanoTunnel) {
       drawTunnel();
     } else {
       // Background (screen space — its own parallax off camX/camY)
@@ -3774,6 +3970,7 @@ function loop(timestamp) {
       drawSilverBat();
       if (currentLevelIdx === 2) { drawPond(); drawBoss(); }
       if (currentLevelIdx === 5) { drawTRex(); drawTRexArenaFX(); }
+      if (ending) drawEndingGlow();
       if (currentLevelIdx === 3) { drawVolcanoRock(); drawLavaWall(); }
       drawParticles();
       for (const e of enemies) {
@@ -3784,6 +3981,7 @@ function loop(timestamp) {
         }
       }
       drawPlayer();
+      if (ending) drawEndingExtras();
       if (bossHeart) {
         const bob = Math.sin(bossHeart.bobT * 0.08) * 7;
         ctx.font = '44px sans-serif';
@@ -3797,9 +3995,10 @@ function loop(timestamp) {
       ctx.restore();
 
       // UI / HUD (screen space)
-      drawHUD();
+      if (!ending) drawHUD();
       if (currentLevelIdx === 2) drawBossHP();
-      if (currentLevelIdx === 5) drawTRexHP();
+      if (currentLevelIdx === 5 && !ending) drawTRexHP();
+      if (ending && ending.fade > 0) { ctx.fillStyle = `rgba(0,0,0,${ending.fade})`; ctx.fillRect(0, 0, W, H); }
       drawOverlay();
     }
   }
