@@ -707,6 +707,7 @@ function resetPlayer() {
     score: 0,
     walkCycle: 0,
     exploded: false,
+    hasSilverBat: false,
   };
 }
 let player = resetPlayer();
@@ -714,18 +715,36 @@ let player = resetPlayer();
 // ── Camera ───────────────────────────────────────────────────────────────────
 // camX/camY are the world coords of the top-left of the viewport.
 // Horizontal (sidescroller) levels pin camY = 0. Levels with scroll: 'both'
-// follow the player in both axes, clamped to the level's worldW/worldH bounds.
+// follow the player in both axes, bounded by the live content extent below.
 let camX = 0;
 let camY = 0;
 
-// Clamp the camera to level bounds. Horizontal levels keep camY pinned to 0.
+// Playable extent, derived from the actual level content (platforms, tunnels,
+// cave, spawn). Computed each frame so it always matches what's there — the
+// camera and fall-death never lag behind edits made in the level editor.
+let levMinX = 0, levMinY = 0, levMaxX = W, levMaxY = H;
+function computeExtent() {
+  let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+  const take = r => { if (!r) return; a = Math.min(a, r.x); b = Math.min(b, r.y); c = Math.max(c, r.x + r.w); d = Math.max(d, r.y + r.h); };
+  for (const p of currentLevel.platforms) take(p);
+  if (currentLevel.tunnels) for (const t of currentLevel.tunnels) take(t);
+  if (currentLevel.cave && currentLevel.cave.x < 90000) take(currentLevel.cave);
+  if (currentLevel.spawn) take({ x: currentLevel.spawn.x, y: currentLevel.spawn.y, w: 38, h: 58 });
+  if (!isFinite(a)) { a = 0; b = 0; c = W; d = H; }
+  levMinX = a; levMinY = b; levMaxX = c; levMaxY = d;
+}
+
+// Clamp the camera. 2D levels follow the player in both axes, bounded by the
+// content extent (so all built content is reachable, in any direction).
+// Horizontal levels keep the classic behaviour: follow right freely, pin camY.
 function clampCam() {
-  camX = Math.max(0, camX);
-  if (currentLevel.worldW) camX = Math.min(camX, currentLevel.worldW - W);
   if (currentLevel.scroll === 'both') {
-    camY = Math.max(0, camY);
-    if (currentLevel.worldH) camY = Math.min(camY, currentLevel.worldH - H);
+    const loX = Math.min(0, levMinX), hiX = Math.max(loX, levMaxX - W);
+    const loY = Math.min(0, levMinY), hiY = Math.max(loY, levMaxY - H);
+    camX = Math.min(Math.max(camX, loX), hiX);
+    camY = Math.min(Math.max(camY, loY), hiY);
   } else {
+    camX = Math.max(0, camX);
     camY = 0;
   }
 }
@@ -747,7 +766,7 @@ function landedOn(entity, plat, dt = 1) {
 
 // ── Bat hitbox ───────────────────────────────────────────────────────────────
 function batHitbox() {
-  const reach = 54, h = 18;
+  const reach = player.hasSilverBat ? 74 : 54, h = 18;   // silver bat has longer reach
   if (player.facing === 1)
     return { x: player.x + player.w, y: player.y + 14, w: reach, h };
   else
@@ -772,6 +791,7 @@ let boss            = null;
 let bossProjectiles = [];
 let bossTriggered   = false;
 let bossHeart       = null;
+let silverBat       = null;   // pickup: current level's silver bat (or null)
 
 let volcanoRock   = null;
 let volcanoLavaX  = 99999;
@@ -805,12 +825,13 @@ function initBoss() {
 }
 
 function resetGame() {
-  playerMaxHp = currentLevelIdx === 3 ? 6 : 5;
+  playerMaxHp = (currentLevelIdx === 3 || currentLevelIdx === 4) ? 6 : 5;   // levels 4 & 5 start with 6 hearts
   player = resetPlayer();
   // Per-level spawn override (world coords). Defaults to resetPlayer()'s spot.
   if (currentLevel.spawn) { player.x = currentLevel.spawn.x; player.y = currentLevel.spawn.y; }
   // Snap the camera to the player at level start (2D levels only; horizontal
   // levels keep the historical ease-in from camX = 0).
+  computeExtent();
   if (currentLevel.scroll === 'both') {
     camX = player.x - W * 0.35;
     camY = player.y - H * 0.5;
@@ -827,6 +848,9 @@ function resetGame() {
   try { enemies = currentLevel.createEnemies(); }
   catch (err) { console.warn('createEnemies failed:', err); enemies = []; }
   boss = null; bossProjectiles = []; bossTriggered = false; bossHeart = null;
+  silverBat = currentLevel.silverBat
+    ? { x: currentLevel.silverBat.x, y: currentLevel.silverBat.y, w: currentLevel.silverBat.w, h: currentLevel.silverBat.h, bobT: 0 }
+    : null;
   volcanoRock = null; volcanoLavaX = 99999; volcanoActive = false; volcanoTunnel = false; tunnelCamY = 0;
   if (currentLevelIdx === 3) {
     volcanoRock = { x: 5090, y: 370, w: 90, h: 90, hp: 3, maxHp: 3, hitFlash: 0, hitCooldown: 0 };
@@ -895,7 +919,7 @@ function update(dt = 1) {
       for (const e of enemies) {
         if (!e.alive || e.hitFlash > 10) continue;
         if (overlaps(bat, e) || overlaps(player, e)) {
-          e.hp--;
+          e.hp -= player.hasSilverBat ? 2 : 1;   // silver bat hits harder
           e.hitFlash = 20;
           burst(e.x + e.w / 2, e.y + e.h / 2, ['#FF5500','#FFD700','#FF8800'], 8);
           if (e.hp <= 0) {
@@ -946,14 +970,18 @@ function update(dt = 1) {
     }
   }
 
-  // World bounds
-  if (player.x < 0) player.x = 0;
+  // World bounds — recompute the content extent, then keep the player inside it.
+  // 2D levels may extend left of 0; horizontal levels keep the classic x >= 0 wall.
+  computeExtent();
+  const minPX = currentLevel.scroll === 'both' ? Math.min(0, levMinX) : 0;
+  if (player.x < minPX) player.x = minPX;
 
-  // Fell off screen / lava death. 2D levels fall past the world's bottom (worldH);
+  // Fell off screen / lava death. 2D levels fall past the content bottom;
   // horizontal levels fall past the screen (H).
+  const fallLimit = currentLevel.scroll === 'both' ? levMaxY : H;
   if (currentLevelIdx === 3 && player.y + player.h > H - 55 && player.invincible <= 0) {
     playerExplode(); gameOver = true; stopChaseMusic(); stopMusic();
-  } else if (player.y > (currentLevel.worldH || H) + 80) {
+  } else if (player.y > fallLimit + 80) {
     gameOver = true; stopMusic();
   }
 
@@ -1047,6 +1075,17 @@ function update(dt = 1) {
           if (player.hp <= 0) { playerExplode(); gameOver = true; stopMusic(); }
         }
       }
+    }
+  }
+
+  // Silver bat pickup — grants the player a longer-reach silver bat
+  if (silverBat) {
+    silverBat.bobT += dt;
+    if (overlaps(player, silverBat)) {
+      player.hasSilverBat = true;
+      burst(silverBat.x + silverBat.w / 2, silverBat.y + silverBat.h / 2, ['#FFFFFF','#DDDDE6','#AAAAB4','#C8C8D0'], 22);
+      silverBat = null;
+      playWhack();
     }
   }
 
@@ -2016,7 +2055,7 @@ function drawBG4() {
 // Level 5 background — flat dark fill. The solid rock body and carved tunnels
 // are drawn in world space by drawTunnels() (inside the camera transform).
 function drawBG5() {
-  ctx.fillStyle = '#0A0604';
+  ctx.fillStyle = '#6B4E30';
   ctx.fillRect(0, 0, W, H);
 }
 
@@ -2027,12 +2066,12 @@ function drawBG5() {
 function drawTunnels() {
   const L = currentLevel;
 
-  // Solid rock body across the whole world
-  ctx.fillStyle = '#241A12';
+  // Solid light-brown dirt body across the whole world
+  ctx.fillStyle = '#B58A5C';
   ctx.fillRect(sx(0), 0, L.worldW, L.worldH);
 
-  // Rock mottling / darker blotches (deterministic, bounded)
-  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  // Dirt mottling / darker clods (deterministic, bounded)
+  ctx.fillStyle = 'rgba(74,50,26,0.22)';
   for (let gy = 0; gy < L.worldH; gy += 90) {
     for (let gx = 0; gx < L.worldW; gx += 130) {
       ctx.fillRect(sx(gx + (gy % 40)), gy + (gx % 26), 24, 11);
@@ -2043,22 +2082,22 @@ function drawTunnels() {
   for (const t of L.tunnels) {
     const x = sx(t.x);
     if (x + t.w < -10 || x > W + 10) continue;
-    // Open interior with a subtle ceiling→floor darkening
+    // Open interior — dirt in shadow, darker at the ceiling
     const g = ctx.createLinearGradient(0, t.y, 0, t.y + t.h);
-    g.addColorStop(0, '#090603');
-    g.addColorStop(1, '#15100A');
+    g.addColorStop(0, '#4A3620');
+    g.addColorStop(1, '#6E4F30');
     ctx.fillStyle = g;
     ctx.fillRect(x, t.y, t.w, t.h);
-    // Rocky rim: lit ceiling lip + shadowed side walls
-    ctx.fillStyle = '#3A2A1A';
+    // Dirt rim: lit ceiling lip + shadowed side walls
+    ctx.fillStyle = '#CBA877';
     ctx.fillRect(x, t.y, t.w, 5);
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillStyle = 'rgba(50,32,16,0.4)';
     ctx.fillRect(x, t.y, 6, t.h);
     ctx.fillRect(x + t.w - 6, t.y, 6, t.h);
   }
 
-  // Stalactites hanging from the wider corridor ceilings
-  ctx.fillStyle = '#1C130C';
+  // Dirt clumps / roots hanging from the wider corridor ceilings
+  ctx.fillStyle = '#7A5836';
   for (const t of L.tunnels) {
     if (t.w < 300) continue;   // corridors only, skip narrow shafts
     for (let sxx = t.x + 50; sxx < t.x + t.w - 30; sxx += 95) {
@@ -2126,19 +2165,19 @@ function drawPlatforms() {
       ctx.fillStyle = '#3A1E04';
       ctx.fillRect(px, p.y + p.h - 2, p.w, 2);
     } else if (currentLevelIdx === 4) {
-      // Carved rock / mine floor — packed stone shelf
-      ctx.fillStyle = '#4A3B2A';
+      // Light-brown dirt ledge
+      ctx.fillStyle = '#C2925F';
       ctx.fillRect(px, p.y, p.w, p.h);
-      // Lighter rubble top edge
-      ctx.fillStyle = '#6B5540';
+      // Lighter dirt top edge
+      ctx.fillStyle = '#DCB587';
       ctx.fillRect(px, p.y, p.w, 4);
-      // Pebble / rock speckle texture
-      ctx.fillStyle = '#3A2E20';
+      // Dirt clod speckle texture
+      ctx.fillStyle = '#9A6E42';
       for (let rx = px + 8; rx < px + p.w - 6; rx += 20) {
         ctx.fillRect(rx, p.y + 7, 9, 4);
       }
-      // Dark under-shadow
-      ctx.fillStyle = '#241A10';
+      // Under-shadow
+      ctx.fillStyle = '#7A5432';
       ctx.fillRect(px, p.y + p.h - 3, p.w, 3);
     } else {
       // Dirt body
@@ -2160,6 +2199,88 @@ function drawPlatforms() {
       }
     }
   }
+}
+
+// Silver bat pickup — a gleaming bat lying in wait, gently bobbing.
+function drawSilverBat() {
+  if (!silverBat) return;
+  const bx = sx(silverBat.x + silverBat.w / 2);
+  const by = silverBat.y + silverBat.h / 2 + Math.sin(silverBat.bobT * 0.08) * 4;
+  ctx.save();
+  ctx.translate(bx, by);
+  ctx.rotate(-0.5);
+  // soft glow
+  ctx.fillStyle = 'rgba(220,220,240,0.25)';
+  ctx.beginPath(); ctx.arc(0, 4, 20, 0, Math.PI * 2); ctx.fill();
+  // handle
+  ctx.fillStyle = '#8A8A96';
+  ctx.fillRect(-3, -14, 6, 18);
+  // barrel
+  ctx.fillStyle = '#C8C8D2';
+  ctx.fillRect(-6, 4, 12, 20);
+  // sheen
+  ctx.fillStyle = '#EFEFF6';
+  ctx.fillRect(-4, 6, 3, 16);
+  ctx.restore();
+}
+
+// Old man NPC — a robed hermit; shows a speech bubble when the player is near.
+function drawOldMan() {
+  const o = currentLevel.oldMan;
+  if (!o) return;
+  const ox = sx(o.x), oy = o.y, cx = ox + o.w / 2;
+  // Robe
+  ctx.fillStyle = '#6B6660';
+  ctx.beginPath();
+  ctx.moveTo(cx - o.w / 2, oy + o.h);
+  ctx.lineTo(cx - o.w / 2 + 4, oy + 20);
+  ctx.lineTo(cx + o.w / 2 - 4, oy + 20);
+  ctx.lineTo(cx + o.w / 2, oy + o.h);
+  ctx.closePath(); ctx.fill();
+  // Head
+  ctx.fillStyle = '#D6A878';
+  ctx.beginPath(); ctx.arc(cx, oy + 12, 9, 0, Math.PI * 2); ctx.fill();
+  // Bald pate hint + long white hair/beard
+  ctx.fillStyle = '#E8E8E8';
+  ctx.fillRect(cx - 9, oy + 14, 18, 18);          // beard
+  ctx.beginPath(); ctx.arc(cx, oy + 8, 9, Math.PI, 0); ctx.fill(); // hair
+  // Eyes
+  ctx.fillStyle = '#222';
+  ctx.fillRect(cx - 5, oy + 10, 2, 2);
+  ctx.fillRect(cx + 3, oy + 10, 2, 2);
+  // Staff
+  ctx.strokeStyle = '#5A4028'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(cx + o.w / 2 + 2, oy + 2); ctx.lineTo(cx + o.w / 2 + 2, oy + o.h); ctx.stroke();
+  // The speech bubble is drawn separately (crisp) in drawOldManBubble().
+}
+
+// Old man's speech bubble — drawn on the full-res display canvas (not the chunky
+// offscreen buffer) so the text stays sharp. Called after the offscreen blit.
+function drawOldManBubble() {
+  const o = currentLevel.oldMan;
+  if (!o || !o.text) return;
+  const near = Math.abs((player.x + player.w / 2) - (o.x + o.w / 2)) < 220 &&
+               Math.abs((player.y + player.h / 2) - (o.y + o.h / 2)) < 180;
+  if (!near) return;
+  const cx = sx(o.x + o.w / 2);   // display x (offscreen logical == display, 1:1)
+  const oy = o.y - camY;          // display y
+  dispCtx.font = '15px system-ui, -apple-system, sans-serif';
+  dispCtx.textBaseline = 'alphabetic';
+  const tw = dispCtx.measureText(o.text).width;
+  const bw = tw + 24, bh = 30;
+  const bxL = cx - bw / 2, byT = oy - bh - 14;
+  dispCtx.fillStyle = 'rgba(250,250,245,0.96)';
+  dispCtx.strokeStyle = '#2a2a2a'; dispCtx.lineWidth = 2;
+  dispCtx.beginPath();
+  if (dispCtx.roundRect) dispCtx.roundRect(bxL, byT, bw, bh, 8); else dispCtx.rect(bxL, byT, bw, bh);
+  dispCtx.fill(); dispCtx.stroke();
+  // tail
+  dispCtx.beginPath();
+  dispCtx.moveTo(cx - 7, byT + bh); dispCtx.lineTo(cx + 7, byT + bh); dispCtx.lineTo(cx, byT + bh + 10);
+  dispCtx.closePath(); dispCtx.fill();
+  dispCtx.fillStyle = '#222'; dispCtx.textAlign = 'center';
+  dispCtx.fillText(o.text, cx, byT + 20);
+  dispCtx.textAlign = 'left';
 }
 
 // Caveman player
@@ -2249,17 +2370,18 @@ function drawPlayer() {
   for (let gy = 4; gy < 26; gy += 7) {
     ctx.fillRect(-4, gy, 8, 3);
   }
-  // Barrel (thick end)
-  ctx.fillStyle = '#A06030';
+  // Barrel (thick end) — silver once the silver bat is picked up
+  const silver = player.hasSilverBat;
+  ctx.fillStyle = silver ? '#C8C8D2' : '#A06030';
   ctx.fillRect(-9, 28, 18, 26);
-  // Wood grain
-  ctx.strokeStyle = '#804820';
+  // Grain / metal sheen
+  ctx.strokeStyle = silver ? '#EFEFF6' : '#804820';
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(-7, 32); ctx.lineTo(7, 32); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-7, 38); ctx.lineTo(7, 38); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-7, 44); ctx.lineTo(7, 44); ctx.stroke();
   // Knob
-  ctx.fillStyle = '#8B5020';
+  ctx.fillStyle = silver ? '#9A9AA6' : '#8B5020';
   ctx.fillRect(-6, 54, 12, 5);
   ctx.restore();
 
@@ -3287,6 +3409,8 @@ function loop(timestamp) {
       if (currentLevelIdx === 4) drawTunnels();
       drawPlatforms();
       drawCave();
+      drawOldMan();
+      drawSilverBat();
       if (currentLevelIdx === 2) { drawPond(); drawBoss(); }
       if (currentLevelIdx === 3) { drawVolcanoRock(); drawLavaWall(); }
       drawParticles();
@@ -3320,6 +3444,11 @@ function loop(timestamp) {
   // Blit low-res offscreen to display canvas (nearest-neighbour = chunky pixels)
   dispCtx.clearRect(0, 0, W, H);
   dispCtx.drawImage(off, 0, 0, W, H);
+
+  // Crisp overlays drawn straight to the display canvas (not pixelated)
+  if (!titleScreen && !cutscene && !volcanoTunnel && !gameOver && !won && currentLevel.oldMan) {
+    drawOldManBubble();
+  }
 
   requestAnimationFrame(loop);
 }
