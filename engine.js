@@ -245,7 +245,7 @@ function scheduleMusicStep() {
 }
 
 function startMusic() {
-  if (musicScheduler || bossMusicScheduler || chaseMusicScheduler) return;
+  if (musicScheduler || bossMusicScheduler || chaseMusicScheduler || vicScheduler || jungleScheduler || volcScheduler || undScheduler) return;
   const ac = getAudioCtx();
   getMusicGain(); // create gain node eagerly so gain can be set immediately
   nextNoteTime = ac.currentTime + 0.05;
@@ -620,7 +620,7 @@ function scheduleChaseStep() {
 }
 
 function startChaseMusic() {
-  stopMusic();
+  stopMusic(); stopVolcanoMusic();   // the volcano track was playing during level 4
   if (chaseMusicScheduler) return;
   const ac = getAudioCtx();
   getMusicGain();
@@ -632,6 +632,283 @@ function startChaseMusic() {
 function stopChaseMusic() {
   clearInterval(chaseMusicScheduler);
   chaseMusicScheduler = null;
+}
+
+// ── Ending victory music (level 6) — a bright, seamlessly-looping C-major tune ──
+const VIC_BPM  = 134;
+const VIC_STEP = (60 / VIC_BPM) / 4;
+const VIC_MEL    = [392, 440, 493.88, 523.25, 587.33, 659.25, 698.46, 783.99, 880, 1046.5]; // G4..C6
+const VIC_BASS_F = [130.81, 174.61, 196, 220];   // C3, F3, G3, A3
+const VIC_KICK = [1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,1,0];
+const VIC_CLAP = [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0];
+const VIC_HHAT = [1,0,1,0, 1,0,1,1, 1,0,1,0, 1,0,1,0];
+const VIC_MELODY = [
+  3,-1, 5,-1, 7,-1, 5,-1,   6,-1, 5,-1, 3,-1, 4,-1,
+  3,-1, 5,-1, 7,-1, 8,-1,   7,-1, 5,-1, 3,-1, -1,-1,
+];
+const VIC_BASS = [
+  0,-1,-1,-1, -1,-1,-1,-1, 0,-1,-1,-1, -1,-1,-1,-1,
+  1,-1,-1,-1, -1,-1,-1,-1, 2,-1,-1,-1, 0,-1,-1,-1,
+];
+let vicScheduler = null, vicBeat = 0, vicNextTime = 0;
+
+function vicNote(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = freq;
+  const dur = VIC_STEP * 1.7;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0, when);
+  g.gain.linearRampToValueAtTime(0.32, when + 0.012);
+  g.gain.setValueAtTime(0.26, when + dur * 0.6);
+  g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+  // soft octave sparkle
+  const o2 = ac.createOscillator(); o2.type = 'sine'; o2.frequency.value = freq * 2;
+  const g2 = ac.createGain(); g2.gain.setValueAtTime(0.07, when); g2.gain.exponentialRampToValueAtTime(0.001, when + dur * 0.7);
+  o2.connect(g2); g2.connect(getMusicGain()); o2.start(when); o2.stop(when + dur * 0.7);
+}
+
+function vicBass(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = freq;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 430;
+  const dur = VIC_STEP * 3.4;
+  const g = ac.createGain(); g.gain.setValueAtTime(0.5, when); g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+
+function scheduleVicStep() {
+  const ac = getAudioCtx();
+  if (vicNextTime < ac.currentTime) vicNextTime = ac.currentTime + 0.05;
+  while (vicNextTime < ac.currentTime + 0.15) {
+    const s16 = vicBeat % 16, s32 = vicBeat % 32, t = vicNextTime;
+    if (VIC_KICK[s16])        mKick(ac, t);
+    if (VIC_CLAP[s16])        mWood(ac, t);
+    if (VIC_HHAT[s16])        mHihat(ac, t);
+    if (VIC_MELODY[s32] >= 0) vicNote(ac, VIC_MEL[VIC_MELODY[s32]], t);
+    if (VIC_BASS[s32]   >= 0) vicBass(ac, VIC_BASS_F[VIC_BASS[s32]], t);
+    vicNextTime += VIC_STEP;
+    vicBeat++;
+  }
+}
+
+function startEndMusic() {
+  stopMusic(); stopBossMusic(); stopChaseMusic(); stopVictoryMusic();
+  if (vicScheduler) return;
+  getMusicGain();
+  vicNextTime = getAudioCtx().currentTime + 0.05; vicBeat = 0;
+  vicScheduler = setInterval(scheduleVicStep, 50);
+}
+
+function stopEndMusic() {
+  clearInterval(vicScheduler);
+  vicScheduler = null;
+}
+
+// ── Jungle music (level 2) — tribal toms, shakers, woody marimba, deep bass ────
+const JUNGLE_BPM  = 108;
+const JUNGLE_STEP = (60 / JUNGLE_BPM) / 4;
+const JG_TOM_F  = [110, 146.83, 196];                             // low / mid / high tom
+const JG_MEL    = [329.63, 392, 440, 493.88, 587.33, 659.25];     // E-minor-pentatonic marimba
+const JG_BASS_F = [82.41, 98, 110];                               // E2, G2, A2
+const JG_TOM = [ 0,-1,-1,-1, 2,-1,1,-1, 0,-1,-1,2, -1,1,-1,0 ];
+const JG_SHAKER = [ 0,1,0,1, 0,1,1,1, 0,1,0,1, 0,1,1,1 ];
+const JG_MELODY = [
+  0,-1,2,-1, 1,-1,-1,0, 2,-1,3,-1, 2,-1,0,-1,
+  1,-1,-1,3, 4,-1,3,-1, 2,-1,0,-1, -1,-1,-1,-1,
+];
+const JG_BASS = [
+  0,-1,-1,-1, -1,-1,-1,-1, 0,-1,-1,-1, -1,-1,0,-1,
+  1,-1,-1,-1, -1,-1,-1,-1, 2,-1,-1,-1, 0,-1,-1,-1,
+];
+let jungleScheduler = null, jungleBeat = 0, jungleNextTime = 0;
+
+function jgTom(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(freq * 1.6, when);
+  o.frequency.exponentialRampToValueAtTime(freq, when + 0.06);
+  const g = ac.createGain(); g.gain.setValueAtTime(0.7, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.28);
+  o.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + 0.3);
+}
+function jgShaker(ac, when) {
+  const bufLen = Math.floor(ac.sampleRate * 0.04);
+  const buf = ac.createBuffer(1, bufLen, ac.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < bufLen; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ac.sampleRate * 0.012));
+  const src = ac.createBufferSource(); src.buffer = buf;
+  const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 6000;
+  const g = ac.createGain(); g.gain.setValueAtTime(0.16, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.04);
+  src.connect(f); f.connect(g); g.connect(getMusicGain()); src.start(when);
+}
+function jgMarimba(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = freq;
+  const dur = JUNGLE_STEP * 1.4;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(0.3, when + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+  const o2 = ac.createOscillator(); o2.type = 'sine'; o2.frequency.value = freq * 0.5;
+  const g2 = ac.createGain(); g2.gain.setValueAtTime(0.12, when); g2.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
+  o2.connect(g2); g2.connect(getMusicGain()); o2.start(when); o2.stop(when + 0.06);
+}
+function jgBass(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = freq;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 240;
+  const dur = JUNGLE_STEP * 3.6;
+  const g = ac.createGain(); g.gain.setValueAtTime(0.5, when); g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+function scheduleJungleStep() {
+  const ac = getAudioCtx();
+  if (jungleNextTime < ac.currentTime) jungleNextTime = ac.currentTime + 0.05;
+  while (jungleNextTime < ac.currentTime + 0.15) {
+    const s16 = jungleBeat % 16, s32 = jungleBeat % 32, t = jungleNextTime;
+    if (JG_TOM[s16] >= 0)    jgTom(ac, JG_TOM_F[JG_TOM[s16]], t);
+    if (JG_SHAKER[s16])      jgShaker(ac, t);
+    if (JG_MELODY[s32] >= 0) jgMarimba(ac, JG_MEL[JG_MELODY[s32]], t);
+    if (JG_BASS[s32]   >= 0) jgBass(ac, JG_BASS_F[JG_BASS[s32]], t);
+    jungleNextTime += JUNGLE_STEP;
+    jungleBeat++;
+  }
+}
+function startJungleMusic() {
+  stopMusic(); stopBossMusic(); stopChaseMusic(); stopVictoryMusic(); stopEndMusic();
+  if (jungleScheduler) return;
+  getMusicGain();
+  jungleNextTime = getAudioCtx().currentTime + 0.05; jungleBeat = 0;
+  jungleScheduler = setInterval(scheduleJungleStep, 50);
+}
+function stopJungleMusic() {
+  clearInterval(jungleScheduler);
+  jungleScheduler = null;
+}
+
+// ── Volcano music (level 4) — dark, driving, molten intensity ──────────────────
+const VOLC_BPM  = 124;
+const VOLC_STEP = (60 / VOLC_BPM) / 4;
+const VOLC_MEL    = [329.63, 349.23, 392, 440, 493.88, 523.25, 587.33, 659.25]; // E minor-ish
+const VOLC_BASS_F = [82.41, 87.31, 98, 110];   // E2, F2, G2, A2
+const VOLC_KICK  = [1,0,0,0, 1,0,1,0, 1,0,0,0, 1,0,1,0];
+const VOLC_SNARE = [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1];
+const VOLC_HHAT  = [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,1];
+const VOLC_MELODY = [
+  0,-1,-1,0, 4,-1,2,-1, 0,-1,-1,1, 0,-1,-1,-1,
+  0,-1,-1,0, 5,-1,4,-1, 3,-1,2,-1, 1,-1,0,-1,
+];
+const VOLC_BASS = [   // driving root pulse (menacing engine under the melody)
+  0,-1,0,-1, 0,-1,0,-1, 0,-1,0,-1, 0,-1,0,-1,
+  3,-1,3,-1, 3,-1,3,-1, 2,-1,2,-1, 0,-1,0,-1,
+];
+let volcScheduler = null, volcBeat = 0, volcNextTime = 0;
+
+function volcLead(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = freq;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 1100;
+  const dur = VOLC_STEP * 1.7;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(0.24, when + 0.01);
+  g.gain.setValueAtTime(0.19, when + dur * 0.6);
+  g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+function volcBass(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'square'; o.frequency.value = freq;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 210;
+  const dur = VOLC_STEP * 1.5;
+  const g = ac.createGain(); g.gain.setValueAtTime(0.5, when); g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+function scheduleVolcStep() {
+  const ac = getAudioCtx();
+  if (volcNextTime < ac.currentTime) volcNextTime = ac.currentTime + 0.05;
+  while (volcNextTime < ac.currentTime + 0.15) {
+    const s16 = volcBeat % 16, s32 = volcBeat % 32, t = volcNextTime;
+    if (VOLC_KICK[s16])       mKick(ac, t);
+    if (VOLC_SNARE[s16])      bmSnare(ac, t);
+    if (VOLC_HHAT[s16])       mHihat(ac, t);
+    if (VOLC_MELODY[s32] >= 0) volcLead(ac, VOLC_MEL[VOLC_MELODY[s32]], t);
+    if (VOLC_BASS[s32]   >= 0) volcBass(ac, VOLC_BASS_F[VOLC_BASS[s32]], t);
+    volcNextTime += VOLC_STEP;
+    volcBeat++;
+  }
+}
+function startVolcanoMusic() {
+  stopMusic(); stopBossMusic(); stopChaseMusic(); stopVictoryMusic(); stopEndMusic(); stopJungleMusic();
+  if (volcScheduler) return;
+  getMusicGain();
+  volcNextTime = getAudioCtx().currentTime + 0.05; volcBeat = 0;
+  volcScheduler = setInterval(scheduleVolcStep, 50);
+}
+function stopVolcanoMusic() {
+  clearInterval(volcScheduler);
+  volcScheduler = null;
+}
+
+// ── Underground music (level 5) — mellow, mysterious cavern groove ─────────────
+const UNDER_BPM  = 100;
+const UNDER_STEP = (60 / UNDER_BPM) / 4;
+const UND_MEL    = [220, 261.63, 293.66, 329.63, 392, 440, 523.25, 587.33, 659.25]; // A minor pentatonic
+const UND_BASS_F = [110, 130.81, 146.83, 164.81];   // A2, C3, D3, E3
+const UND_KICK = [1,0,0,0, 0,0,1,0, 0,0,1,0, 0,0,0,0];
+const UND_RIM  = [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1];
+const UND_DRIP = [0,0,0,0, 0,0,0,1, 0,0,0,0, 0,1,0,0];
+const UND_MELODY = [
+  5,-1,-1,-1, 7,-1,6,-1, 5,-1,-1,4, -1,-1,-1,-1,
+  5,-1,-1,-1, 8,-1,7,-1, 5,-1,4,-1, -1,-1,-1,-1,
+];
+const UND_BASS = [
+  0,-1,-1,0, -1,-1,3,-1, 0,-1,-1,0, -1,-1,1,-1,
+  0,-1,-1,0, -1,-1,3,-1, 2,-1,-1,-1, 1,-1,0,-1,
+];
+let undScheduler = null, undBeat = 0, undNextTime = 0;
+
+function undPluck(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = freq;
+  const dur = UNDER_STEP * 2.4;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(0.27, when + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+  const o2 = ac.createOscillator(); o2.type = 'sine'; o2.frequency.value = freq * 3;
+  const g2 = ac.createGain(); g2.gain.setValueAtTime(0.05, when); g2.gain.exponentialRampToValueAtTime(0.001, when + dur * 0.5);
+  o2.connect(g2); g2.connect(getMusicGain()); o2.start(when); o2.stop(when + dur * 0.5);
+}
+function undBass(ac, freq, when) {
+  const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = freq;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 320;
+  const dur = UNDER_STEP * 3.2;
+  const g = ac.createGain(); g.gain.setValueAtTime(0.5, when); g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(f); f.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + dur);
+}
+function undDrip(ac, when) {
+  const o = ac.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(1400, when);
+  o.frequency.exponentialRampToValueAtTime(500, when + 0.08);
+  const g = ac.createGain(); g.gain.setValueAtTime(0.12, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.12);
+  o.connect(g); g.connect(getMusicGain()); o.start(when); o.stop(when + 0.13);
+}
+function scheduleUndStep() {
+  const ac = getAudioCtx();
+  if (undNextTime < ac.currentTime) undNextTime = ac.currentTime + 0.05;
+  while (undNextTime < ac.currentTime + 0.15) {
+    const s16 = undBeat % 16, s32 = undBeat % 32, t = undNextTime;
+    if (UND_KICK[s16])       mKick(ac, t);
+    if (UND_RIM[s16])        mWood(ac, t);
+    if (UND_DRIP[s16])       undDrip(ac, t);
+    if (UND_MELODY[s32] >= 0) undPluck(ac, UND_MEL[UND_MELODY[s32]], t);
+    if (UND_BASS[s32]   >= 0) undBass(ac, UND_BASS_F[UND_BASS[s32]], t);
+    undNextTime += UNDER_STEP;
+    undBeat++;
+  }
+}
+function startUndergroundMusic() {
+  stopMusic(); stopBossMusic(); stopChaseMusic(); stopVictoryMusic(); stopEndMusic(); stopJungleMusic(); stopVolcanoMusic();
+  if (undScheduler) return;
+  getMusicGain();
+  undNextTime = getAudioCtx().currentTime + 0.05; undBeat = 0;
+  undScheduler = setInterval(scheduleUndStep, 50);
+}
+function stopUndergroundMusic() {
+  clearInterval(undScheduler);
+  undScheduler = null;
 }
 
 // ── Particles ────────────────────────────────────────────────────────────────
@@ -804,7 +1081,6 @@ let screenShake   = 0;    // decaying screen-shake magnitude (T-Rex wall slam)
 let ending        = null; // level-6 victory cutscene state
 let thanksScreen  = false;// final "thanks for playing" screen
 let thanksT       = 0;
-let victoryLoop   = 0;    // frames until the happy fanfare replays (keeps it going)
 const TREX_FLOOR  = 460;  // arena floor top
 const TREX_HALF   = 108;  // half body width (for charge / wall collision)
 
@@ -995,7 +1271,15 @@ function resetGame() {
   stopVictoryMusic();
   stopBossMusic();
   stopChaseMusic();
-  if (currentLevelIdx === 2 || currentLevelIdx === 5) startBossMusic(); else startMusic();
+  stopEndMusic();
+  stopJungleMusic();
+  stopVolcanoMusic();
+  stopUndergroundMusic();
+  if (currentLevelIdx === 2 || currentLevelIdx === 5) startBossMusic();
+  else if (currentLevelIdx === 1) startJungleMusic();      // level 2: jungle
+  else if (currentLevelIdx === 3) startVolcanoMusic();     // level 4: volcano
+  else if (currentLevelIdx === 4) startUndergroundMusic(); // level 5: underground
+  else startMusic();
 }
 
 // ── Update ───────────────────────────────────────────────────────────────────
@@ -1327,18 +1611,12 @@ function startEnding() {
     pStartX: player.x, heartT: 0, fade: 0,
   };
   player.vx = 0; player.vy = 0; player.swinging = false;
-  victoryLoop = 0;   // start (and keep looping) the happy fanfare
-}
-
-function loopVictory(dt) {
-  victoryLoop -= dt;
-  if (victoryLoop <= 0) { startVictoryMusic(); victoryLoop = 132; }
+  startEndMusic();   // seamless, looping happy tune for the whole cutscene
 }
 
 function updateEnding(dt) {
   const e = ending;
   e.t += dt;
-  loopVictory(dt);
 
   if (e.phase === 'fling') {
     const p = e.t / 70;
@@ -1381,8 +1659,7 @@ function updateEnding(dt) {
 
 function updateThanks(dt) {
   thanksT += dt;
-  loopVictory(dt);
-  if (keys['KeyR']) { thanksScreen = false; titleScreen = true; thanksT = 0; stopVictoryMusic(); startMusic(); }
+  if (keys['KeyR']) { thanksScreen = false; titleScreen = true; thanksT = 0; stopEndMusic(); startMusic(); }
 }
 
 // ── Volcano sequence (level 4) ────────────────────────────────────────────────
@@ -2217,27 +2494,93 @@ function drawEndingExtras() {
   }
 }
 
+function drawCampfire(cx, cy) {
+  ctx.save(); ctx.translate(cx, cy + 6);
+  ctx.fillStyle = '#5A3A1E';
+  ctx.save(); ctx.rotate(0.3);  ctx.fillRect(-26, -4, 52, 8); ctx.restore();
+  ctx.save(); ctx.rotate(-0.35); ctx.fillRect(-26, -4, 52, 8); ctx.restore();
+  ctx.restore();
+  const fl = Math.sin(thanksT * 0.3), fl2 = Math.sin(thanksT * 0.47 + 1);
+  ctx.fillStyle = '#FF7A18';
+  ctx.beginPath(); ctx.moveTo(cx - 16, cy); ctx.quadraticCurveTo(cx - 8, cy - 30 - fl * 6, cx, cy - 48 - fl * 8);
+  ctx.quadraticCurveTo(cx + 9, cy - 30 - fl2 * 6, cx + 16, cy); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#FFC23A';
+  ctx.beginPath(); ctx.moveTo(cx - 9, cy); ctx.quadraticCurveTo(cx - 4, cy - 20 - fl2 * 5, cx, cy - 32 - fl * 6);
+  ctx.quadraticCurveTo(cx + 5, cy - 20 - fl * 5, cx + 9, cy); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#FFF0A0'; ctx.beginPath(); ctx.ellipse(cx, cy - 12, 4, 8, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+// The T-Rex, roasted golden-brown on a spit — being eaten.
+function drawRoastDino(cx, cy) {
+  ctx.strokeStyle = '#8B6914'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(cx - 150, cy + 6); ctx.lineTo(cx + 150, cy - 6); ctx.stroke();
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.fillStyle = '#A9682E';
+  ctx.beginPath(); ctx.ellipse(0, 0, 72, 34, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(52, -6); ctx.quadraticCurveTo(120, -20, 152, -32); ctx.quadraticCurveTo(112, 2, 60, 10); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-52, -8); ctx.quadraticCurveTo(-100, -2, -120, 20); ctx.quadraticCurveTo(-96, -16, -58, -18); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-122, 22, 20, 14, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#8A5220';
+  ctx.beginPath(); ctx.ellipse(12, 8, 46, 18, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#A9682E'; ctx.fillRect(-18, -42, 11, 24); ctx.fillRect(8, -44, 11, 26);   // cooked legs up
+  ctx.fillStyle = 'rgba(255,224,150,0.35)'; ctx.beginPath(); ctx.ellipse(-8, -12, 32, 10, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#3a2a1a'; ctx.beginPath(); ctx.arc(34, -4, 11, 0, Math.PI * 2); ctx.fill();  // bite taken
+  ctx.restore();
+}
+
+// Caveman sitting by the fire, gnawing a drumstick.
+function drawEaterCaveman(x, y, faceLeft) {
+  ctx.save(); ctx.translate(x, y); if (faceLeft) ctx.scale(-1, 1);
+  ctx.fillStyle = '#6B4423'; ctx.fillRect(-16, 24, 34, 11);          // seated legs
+  ctx.fillStyle = '#8B5A2B'; ctx.fillRect(-14, -6, 28, 32);          // fur body
+  ctx.fillStyle = '#C68642'; ctx.beginPath(); ctx.arc(0, -22, 15, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1A0A00'; ctx.beginPath(); ctx.arc(0, -28, 13, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = '#C68642'; ctx.save(); ctx.translate(9, -8); ctx.rotate(-1.0); ctx.fillRect(-4, -16, 8, 18); ctx.restore();
+  ctx.fillStyle = '#A9682E'; ctx.beginPath(); ctx.ellipse(15, -25, 8, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#F0E8D0'; ctx.save(); ctx.translate(19, -24); ctx.rotate(0.3); ctx.fillRect(0, -2, 11, 3); ctx.restore();
+  ctx.fillStyle = '#111'; ctx.fillRect(-6, -24, 3, 3);
+  ctx.restore();
+}
+
 function drawThanksScreen() {
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#3A1E66'); g.addColorStop(1, '#7A2E7A');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  // Falling confetti hearts
-  for (let i = 0; i < 22; i++) {
-    const hx = ((i * 137 + 40) % W);
-    const hy = ((thanksT * (1.2 + (i % 4) * 0.5) + i * 90) % (H + 60)) - 30;
-    const s = 0.5 + (i % 3) * 0.2;
-    ctx.fillStyle = ['#FF6090','#FFD24A','#8AE0FF','#FF80B0'][i % 4];
-    heartPath(hx, hy, s); ctx.fill();
+  // Cave interior
+  ctx.fillStyle = '#241a12'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  for (let gy = 0; gy < H - 90; gy += 66) for (let gx = 0; gx < W; gx += 108) ctx.fillRect(gx + (gy % 40), gy + (gx % 28), 30, 13);
+  // Cave-mouth silhouette (a lighter arch behind)
+  ctx.fillStyle = '#170f08';
+  ctx.beginPath(); ctx.moveTo(60, H - 90); ctx.lineTo(60, 150); ctx.quadraticCurveTo(W / 2, 30, W - 60, 150); ctx.lineTo(W - 60, H - 90); ctx.closePath(); ctx.fill();
+  // Floor
+  ctx.fillStyle = '#3a2a1a'; ctx.fillRect(0, H - 90, W, 90);
+
+  const fx = W / 2, fy = H - 96;
+  const glow = ctx.createRadialGradient(fx, fy - 20, 20, fx, fy - 20, 380);
+  glow.addColorStop(0, 'rgba(255,175,70,0.5)'); glow.addColorStop(1, 'rgba(255,150,40,0)');
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(fx, fy - 20, 380, 0, Math.PI * 2); ctx.fill();
+
+  drawRoastDino(fx, fy - 40);
+  drawCampfire(fx, fy);
+  drawEaterCaveman(fx - 170, fy - 6, false);              // caveman, left, facing fire
+  drawWifeSprite(fx + 172, fy - 34, false, true, 0);      // wife, right, facing fire
+  // wife's drumstick
+  ctx.fillStyle = '#A9682E'; ctx.beginPath(); ctx.ellipse(fx + 150, fy - 44, 7, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#F0E8D0'; ctx.fillRect(fx + 138, fy - 46, 9, 3);
+
+  // a couple of content hearts rising over the couple
+  for (let i = 0; i < 3; i++) {
+    const hx = fx - 60 + i * 60;
+    const hy = 150 - ((thanksT * 0.6 + i * 70) % 130) + Math.sin(thanksT * 0.1 + i) * 5;
+    ctx.fillStyle = 'rgba(255,120,150,0.85)'; heartPath(hx, hy, 0.7); ctx.fill();
   }
-  const bob = Math.sin(thanksT * 0.08) * 6;
+
+  // Title
+  const bob = Math.sin(thanksT * 0.08) * 5;
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#FFD700'; ctx.font = 'bold 60px monospace';
-  ctx.fillText('THANKS FOR', W / 2, H / 2 - 44 + bob);
-  ctx.fillText('PLAYING!', W / 2, H / 2 + 20 + bob);
-  ctx.fillStyle = '#FF80B0'; ctx.font = '34px monospace';
-  ctx.fillText('♥  ♥  ♥', W / 2, H / 2 + 74);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(W / 2 - 300, 34, 600, 84);
+  ctx.fillStyle = '#FFD700'; ctx.font = 'bold 56px monospace';
+  ctx.fillText('THANKS FOR PLAYING!', W / 2, 92 + bob);
   ctx.fillStyle = '#E8D59A'; ctx.font = 'bold 20px monospace';
-  ctx.fillText('Press R for the title screen', W / 2, H - 40);
+  ctx.fillText('Press R for the title screen', W / 2, H - 26);
   ctx.textAlign = 'left';
 }
 
