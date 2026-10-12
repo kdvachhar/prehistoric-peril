@@ -1070,6 +1070,21 @@ let bossTriggered   = false;
 let bossHeart       = null;
 let silverBat       = null;   // pickup: current level's silver bat (or null)
 
+// ── Heart drops ───────────────────────────────────────────────────────────────
+// Killed enemies have a 25% chance to leave a heart behind: it falls, lands on
+// a platform, bobs for a while, then fades. Picking one up restores 1 HP.
+let heartDrops = [];          // {x,y,w,h,vy,bobT,life,landed}
+const HEART_DROP_CHANCE = 0.25;
+const HEART_DROP_LIFE   = 600; // frames (~10s) before it vanishes
+
+function spawnHeartDrop(cx, cy) {
+  if (Math.random() >= HEART_DROP_CHANCE) return;
+  heartDrops.push({
+    x: cx - 13, y: cy - 12, w: 26, h: 24,
+    vy: -4, bobT: 0, life: HEART_DROP_LIFE, landed: false,
+  });
+}
+
 // ── T-Rex boss (level 6) ──────────────────────────────────────────────────────
 let trex          = null;
 let trexTriggered = false;
@@ -1258,6 +1273,7 @@ function resetGame() {
   try { enemies = currentLevel.createEnemies(); }
   catch (err) { console.warn('createEnemies failed:', err); enemies = []; }
   boss = null; bossProjectiles = []; bossTriggered = false; bossHeart = null;
+  heartDrops = [];
   trex = null; trexTriggered = false; trexFire = []; trexBoulders = []; trexZones = []; trexSafe = null; screenShake = 0;
   ending = null; thanksScreen = false; thanksT = 0;
   silverBat = currentLevel.silverBat
@@ -1347,6 +1363,7 @@ function update(dt = 1) {
           if (e.hp <= 0) {
             e.alive = false;
             burst(e.x + e.w / 2, e.y, ['#FFD700','#FFE86A','#FF8800'], 14);
+            spawnHeartDrop(e.x + e.w / 2, e.y + e.h / 2);
           }
         }
       }
@@ -1515,6 +1532,8 @@ function update(dt = 1) {
     }
   }
 
+  updateHeartDrops(dt);
+
   // Win condition
   if (bossHeart) {
     bossHeart.bobT += dt;
@@ -1535,6 +1554,43 @@ function update(dt = 1) {
   if (bossCleared && overlaps(player, currentLevel.cave)) { won = true; saveGame(); stopMusic(); startVictoryMusic(); }
 
   if (currentLevelIdx === 3) updateVolcano(dt);
+}
+
+// ── Heart drops ───────────────────────────────────────────────────────────────
+function updateHeartDrops(dt) {
+  const fallLimit = currentLevel.scroll === 'both' ? levMaxY : H;
+  for (let i = heartDrops.length - 1; i >= 0; i--) {
+    const hd = heartDrops[i];
+    hd.bobT += dt;
+    hd.life -= dt;
+
+    // Fall until it lands on a platform
+    if (!hd.landed) {
+      hd.vy = Math.min(hd.vy + GRAVITY * dt, 16);
+      hd.y += hd.vy * dt;
+      for (const p of currentLevel.platforms) {
+        if (landedOn(hd, p, dt)) {
+          hd.y = p.y - hd.h;
+          hd.vy = 0;
+          hd.landed = true;
+          break;
+        }
+      }
+    }
+
+    // Pickup — restores one heart (capped at the player's max)
+    if (overlaps(player, hd)) {
+      if (player.hp < player.maxHp) {
+        player.hp++;
+        burst(hd.x + hd.w / 2, hd.y + hd.h / 2, ['#FF3030','#FF6060','#FFD700','#FF9090'], 16);
+        heartDrops.splice(i, 1);
+        continue;
+      }
+    }
+
+    // Expired, or fell into a pit
+    if (hd.life <= 0 || hd.y > fallLimit + 80) heartDrops.splice(i, 1);
+  }
 }
 
 // ── T-Rex boss level (level 6) ────────────────────────────────────────────────
@@ -3121,6 +3177,24 @@ function drawSilverBat() {
   ctx.restore();
 }
 
+// Heart drops — bob in place, pulse, and blink out over their last second.
+function drawHeartDrops() {
+  for (const hd of heartDrops) {
+    if (hd.life < 60 && Math.floor(hd.life / 5) % 2 === 0) continue;  // blink when about to vanish
+    const bob = hd.landed ? Math.sin(hd.bobT * 0.1) * 4 : 0;
+    const cx  = sx(hd.x + hd.w / 2);
+    const cy  = hd.y + hd.h / 2 + bob;
+    const s   = 0.9 + Math.sin(hd.bobT * 0.14) * 0.08;
+    // heartPath hangs below its anchor, so lift it by ~11*s to centre on cy
+    ctx.fillStyle = 'rgba(255,120,150,0.3)';
+    heartPath(cx, cy - 11 * s * 1.5, s * 1.5); ctx.fill();
+    ctx.fillStyle = '#FF3040';
+    heartPath(cx, cy - 11 * s, s); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillRect(cx - 8 * s, cy - 5 * s, 3 * s, 3 * s);   // tiny highlight
+  }
+}
+
 // Old man NPC — a robed hermit; shows a speech bubble when the player is near.
 function drawOldMan() {
   const o = currentLevel.oldMan;
@@ -4323,6 +4397,7 @@ function loop(timestamp) {
           else drawEnemy(e);
         }
       }
+      drawHeartDrops();
       drawPlayer();
       if (ending) drawEndingExtras();
       if (bossHeart) {

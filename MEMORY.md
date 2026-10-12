@@ -95,6 +95,13 @@ A 2D HTML5 canvas platformer about a caveman with a bat. Four levels, a boss fig
 - `debugInvincible` global read by `resetPlayer()` — set via debug menu checkbox
 - Bat swing: `batHitbox()` returns world-coord rect; hit window frames `SWING_HIT_START=3` to `SWING_HIT_END=12`
 
+### Heart drops
+- Killing an enemy with the bat → `spawnHeartDrop()`, `HEART_DROP_CHANCE = 0.25`
+- `heartDrops[]` global; each `{x,y,w:26,h:24,vy,bobT,life,landed}` falls with gravity, lands via `landedOn()`, bobs
+- Pickup restores 1 HP (only when `player.hp < player.maxHp`); `HEART_DROP_LIFE = 600` frames, blinks in the last 60
+- `updateHeartDrops(dt)` in the play update; `drawHeartDrops()` in the world layer before `drawPlayer()`; cleared in `resetGame()`
+- Distinct from the level-3 boss `bossHeart`, which raises max HP instead
+
 ### Physics
 - `GRAVITY = 1.1` per frame, `JUMP_VEL = -18` → ~147px max jump height
 - `WALK_SPD` for horizontal movement
